@@ -28,6 +28,9 @@ os.environ["MF_PESEL"] = ""
 os.environ["MF_PRIOR_INCOME"] = "0"
 os.environ["ANTHROPIC_API_KEY"] = ""
 os.environ["GCAL_ENABLED"] = "false"
+# Gra Powiatowka: testy nigdy nie lacza sie z prawdziwa gra (adres i token ustawia test)
+os.environ["POWIATOWKA_URL"] = ""
+os.environ["POWIATOWKA_TOKEN"] = ""
 # ZUS — deterministycznie, niezaleznie od srodowiska uzytkownika
 os.environ["SELLER_BUSINESS_START_DATE"] = ""
 os.environ["SELLER_ZUS_SOCIAL_MODE"] = "auto"

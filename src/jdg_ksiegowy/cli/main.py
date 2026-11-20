@@ -24,6 +24,7 @@ from jdg_ksiegowy.app import audit as audit_app
 from jdg_ksiegowy.app import system as app
 from jdg_ksiegowy.app.errors import ConfigMissingError, ExitCode
 from jdg_ksiegowy.cli.expenses import expense
+from jdg_ksiegowy.cli.game import game
 from jdg_ksiegowy.cli.invoices import buyer, invoice, payment
 from jdg_ksiegowy.cli.jpk import jpk
 from jdg_ksiegowy.cli.ksef import ksef
@@ -49,6 +50,7 @@ for group, name in (
     (jpk, "jpk"),
     (tax, "tax"),
     (contract, "contract"),
+    (game, "game"),
     (calendar, "calendar"),
     (mcp, "mcp"),
 ):

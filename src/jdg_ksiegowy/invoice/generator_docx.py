@@ -56,6 +56,14 @@ def _format_date(d: date) -> str:
     return d.strftime("%d.%m.%Y")
 
 
+def _card_settled(invoice: Invoice) -> tuple[str, date] | None:
+    """Platnosc karta, ktora juz nastapila: (opis daty, data) — faktura bez terminu i konta."""
+    if invoice.payment_method != "card" or invoice.paid_at is None:
+        return None
+    label = "Data zwrotu" if invoice.total_gross < 0 else "Data zapłaty"
+    return label, invoice.paid_at.date()
+
+
 def _set_cell_text(cell, text: str, bold: bool = False, align: str = "left", size: int = 9):
     """Ustaw tekst komorki tabeli."""
     cell.text = ""
@@ -101,7 +109,8 @@ def generate_invoice_docx(invoice: Invoice, output_path: Path, qr_url: str | Non
     dates_para.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     dates_para.add_run(f"Data wystawienia: {_format_date(invoice.issue_date)}\n").font.size = Pt(9)
     dates_para.add_run(f"Data sprzedaży: {_format_date(invoice.sale_date)}\n").font.size = Pt(9)
-    dates_para.add_run(f"Termin płatności: {_format_date(invoice.payment_due)}").font.size = Pt(9)
+    label, due = _card_settled(invoice) or ("Termin płatności", invoice.payment_due)
+    dates_para.add_run(f"{label}: {_format_date(due)}").font.size = Pt(9)
 
     if invoice.period_from and invoice.period_to:
         dates_para.add_run(
@@ -188,10 +197,13 @@ def generate_invoice_docx(invoice: Invoice, output_path: Path, qr_url: str | Non
 
     # --- Podsumowanie kwot ---
     summary = doc.add_paragraph()
-    summary.add_run(f"Do zapłaty: {_format_pln(invoice.total_gross)}\n").bold = True
-    summary.add_run("Forma płatności: przelew bankowy\n")
-    summary.add_run(f"Nr konta: {seller.bank_account}\n")
-    summary.add_run(f"Termin płatności: {_format_date(invoice.payment_due)}")
+    if invoice.payment_method == "card":
+        _card_summary(summary, invoice)
+    else:
+        summary.add_run(f"Do zapłaty: {_format_pln(invoice.total_gross)}\n").bold = True
+        summary.add_run("Forma płatności: przelew bankowy\n")
+        summary.add_run(f"Nr konta: {seller.bank_account}\n")
+        summary.add_run(f"Termin płatności: {_format_date(invoice.payment_due)}")
 
     if invoice.notes:
         doc.add_paragraph()
@@ -218,3 +230,13 @@ def generate_invoice_docx(invoice: Invoice, output_path: Path, qr_url: str | Non
     output_path.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(output_path))
     return output_path
+
+
+def _card_summary(paragraph, invoice: Invoice) -> None:
+    """Karta: kwota zaplacona (przy korekcie zwrocona) zamiast terminu i numeru konta."""
+    if _card_settled(invoice) is None:
+        paragraph.add_run(f"Do zapłaty: {_format_pln(invoice.total_gross)}\n").bold = True
+        paragraph.add_run("Forma płatności: karta płatnicza")
+        return
+    label = "Zwrócono na kartę" if invoice.total_gross < 0 else "Zapłacono kartą"
+    paragraph.add_run(f"{label}: {_format_pln(abs(invoice.total_gross))}").bold = True

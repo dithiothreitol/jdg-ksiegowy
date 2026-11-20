@@ -32,7 +32,8 @@ from jdg_ksiegowy.ksef.client import KSeFClient
 from jdg_ksiegowy.registry.repository import ExpenseRepository, InvoiceRepository
 
 
-def _client() -> KSeFClient:
+def configured_client() -> KSeFClient:
+    """Klient KSeF z .env; brak konfiguracji -> CONFIG_MISSING."""
     client = KSeFClient()
     if not client.is_configured():
         raise ConfigMissingError(
@@ -53,8 +54,8 @@ class KsefSendResult(BaseModel):
     note: str | None = None
 
 
-def send_invoice(number: str, *, confirm: str | None = None) -> KsefSendResult:
-    """Wyslij fakture z rejestru do KSeF — czynnosc nieodwracalna, wymaga potwierdzenia."""
+def _sendable(number: str) -> tuple[Invoice, bytes]:
+    """Faktura z rejestru jeszcze niewyslana do KSeF i jej plik XML FA(3)."""
     inv = get_invoice(number)
     if inv.ksef_number or inv.ksef_reference:
         sent_as = inv.ksef_number or inv.ksef_reference
@@ -67,8 +68,13 @@ def send_invoice(number: str, *, confirm: str | None = None) -> KsefSendResult:
     xml = Path(inv.xml_path).read_bytes()
     if etree.fromstring(xml).findtext(".//{*}P_2") != number:
         raise ConflictError(f"Plik {inv.xml_path} nie zawiera faktury {number} (P_2)")
+    return inv, xml
 
-    client = _client()
+
+def send_invoice(number: str, *, confirm: str | None = None) -> KsefSendResult:
+    """Wyslij fakture z rejestru do KSeF — czynnosc nieodwracalna, wymaga potwierdzenia."""
+    inv, xml = _sendable(number)
+    client = configured_client()
     require_confirmation(
         action="ksef.send",
         target=number,
@@ -85,6 +91,21 @@ def send_invoice(number: str, *, confirm: str | None = None) -> KsefSendResult:
         },
         confirm=confirm,
     )
+    return _transmit(client, number, xml)
+
+
+def send_approved(number: str, client: KSeFClient) -> KsefSendResult:
+    """Wysylka w ramach czynnosci, ktora juz zatwierdzil czlowiek — bez osobnego tokena.
+
+    Tylko dla przypadkow uzycia z wlasnym dwufazowym potwierdzeniem obejmujacym te fakture
+    (`jdg game sync`: zgoda na cala partie). Kontrole, zapis numeru KSeF, UPO i dziennik —
+    jak w `send_invoice`.
+    """
+    _, xml = _sendable(number)
+    return _transmit(client, number, xml)
+
+
+def _transmit(client: KSeFClient, number: str, xml: bytes) -> KsefSendResult:
     result = client.send_invoice(xml.decode("utf-8"))
     if result.rejected:
         audit("ksef.send", number, "error", {"env": client.env, "error": result.error})
@@ -217,7 +238,7 @@ def inbox(
 
     Korekty, waluty obce i samofakturowanie nigdy nie sa zapisywane automatycznie.
     """
-    client = _client()
+    client = configured_client()
     try:
         metadata = client.query_metadata(
             date_from,
@@ -312,7 +333,7 @@ class BackfillView(BaseModel):
 
 def backfill(*, apply: bool = False, today: date | None = None) -> BackfillView:
     """Uzupelnij numery KSeF faktur wyslanych przed wersja 1.0 (domyslnie podglad)."""
-    client = _client()
+    client = configured_client()
     try:
         result = backfill_ksef_numbers(
             client, InvoiceRepository(), today=today or date.today(), apply=apply

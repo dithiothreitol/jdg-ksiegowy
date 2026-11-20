@@ -4,7 +4,7 @@ Sprawdza:
 - dane sprzedawcy (wymagane dla faktury + JPK)
 - konfigurację KSeF (NIP, token, env)
 - konfigurację bramki MF (PESEL, prior_income, cert)
-- SMTP, OCR (opcjonalne)
+- SMTP, OCR, integrację z grą Powiatówka (opcjonalne)
 - dostępność plików certyfikatów / kluczy
 
 Nie dotyka sieci — to czysta walidacja lokalnej konfiguracji.
@@ -24,7 +24,7 @@ from jdg_ksiegowy.validators import validate_nip, validate_pesel
 @dataclass
 class Finding:
     level: str  # "ok" | "warn" | "error"
-    area: str  # "seller" | "ksef" | "mf" | "smtp" | "ocr" | "calendar" | "tax"
+    area: str  # "seller" | "ksef" | "mf" | "smtp" | "ocr" | "calendar" | "powiatowka" | "tax"
     message: str
 
 
@@ -218,6 +218,28 @@ def _check_calendar(report: DoctorReport) -> None:
         report.findings.append(Finding("ok", area, f"Token OAuth obecny ({c.token_path})"))
 
 
+def _check_powiatowka(report: DoctorReport) -> None:
+    """Integracja z gra (opcjonalna): oba pola albo zadne, token tylko po https."""
+    p = settings.powiatowka
+    area = "powiatowka"
+    if not (p.url or p.token):
+        report.findings.append(
+            Finding(
+                "warn", area, "POWIATOWKA_URL/TOKEN puste — faktury z gry (`jdg game`) nieaktywne"
+            )
+        )
+    elif not p.url:
+        report.findings.append(Finding("error", area, "POWIATOWKA_URL pusty (token jest)"))
+    elif not p.token:
+        report.findings.append(Finding("error", area, "POWIATOWKA_TOKEN pusty — gra go wymaga"))
+    elif not p.is_secure():
+        report.findings.append(
+            Finding("error", area, f"POWIATOWKA_URL musi używać https:// (jest: {p.url})")
+        )
+    else:
+        report.findings.append(Finding("ok", area, f"Powiatówka: {p.url} + token"))
+
+
 def run_doctor() -> DoctorReport:
     """Uruchom komplet preflight-check'ów. Nie dotyka sieci."""
     report = DoctorReport()
@@ -227,6 +249,7 @@ def run_doctor() -> DoctorReport:
     _check_smtp(report)
     _check_ocr(report)
     _check_calendar(report)
+    _check_powiatowka(report)
     _check_tax_params(report)
     return report
 
@@ -249,7 +272,7 @@ def _check_tax_params(report: DoctorReport) -> None:
 def format_report(report: DoctorReport) -> str:
     """Sformatuj raport doktora jako czytelny tekst."""
     lines = ["=== Doctor JDG — preflight check ===", ""]
-    areas_order = ["seller", "ksef", "mf", "smtp", "ocr", "calendar"]
+    areas_order = ["seller", "ksef", "mf", "smtp", "ocr", "calendar", "powiatowka"]
     for area in areas_order:
         area_findings = [f for f in report.findings if f.area == area]
         if not area_findings:

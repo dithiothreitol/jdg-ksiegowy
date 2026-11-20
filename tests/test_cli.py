@@ -284,4 +284,4 @@ def test_schema_matches_golden():
 
 def test_schema_marks_irreversible_commands():
     confirmable = {c["name"] for c in build_schema().commands if c["confirmable"]}
-    assert confirmable == {"ksef send", "jpk submit", "invoice mail"}
+    assert confirmable == {"ksef send", "jpk submit", "invoice mail", "game sync"}

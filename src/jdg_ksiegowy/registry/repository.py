@@ -95,9 +95,11 @@ def _invoice_to_domain(r: InvoiceRecord) -> Invoice:
         ksef_sent_at=r.ksef_sent_at,
         ksef_acquired_at=r.ksef_acquired_at,
         paid_at=r.paid_at,
+        payment_method="card" if r.payment_method == "card" else "bank_transfer",
         docx_path=r.docx_path,
         xml_path=r.xml_path,
         notes=r.notes,
+        external_id=r.external_id,
         corrected_number=r.corrected_number,
         corrected_ksef_number=r.corrected_ksef_number,
         corrected_issue_date=r.corrected_issue_date,
@@ -128,9 +130,11 @@ def _apply_invoice(r: InvoiceRecord, inv: Invoice) -> None:
     r.ksef_sent_at = inv.ksef_sent_at
     r.ksef_acquired_at = inv.ksef_acquired_at
     r.paid_at = inv.paid_at
+    r.payment_method = inv.payment_method
     r.docx_path = inv.docx_path
     r.xml_path = inv.xml_path
     r.notes = inv.notes
+    r.external_id = inv.external_id
     r.corrected_number = inv.corrected_number
     r.corrected_ksef_number = inv.corrected_ksef_number
     r.corrected_issue_date = inv.corrected_issue_date
@@ -172,6 +176,22 @@ class InvoiceRepository:
         with self._session() as s:
             r = s.scalar(select(InvoiceRecord).where(InvoiceRecord.number == number))
             return _invoice_to_domain(r) if r else None
+
+    def find_external(self, external_id: str) -> Invoice | None:
+        """Faktura wystawiona z systemu zewnetrznego (np. z gry) — po jej identyfikatorze."""
+        with self._session() as s:
+            r = s.scalar(select(InvoiceRecord).where(InvoiceRecord.external_id == external_id))
+            return _invoice_to_domain(r) if r else None
+
+    def corrections_of(self, number: str) -> list[Invoice]:
+        """Korekty wystawione do faktury `number`, od najstarszej."""
+        with self._session() as s:
+            rows = s.scalars(
+                select(InvoiceRecord)
+                .where(InvoiceRecord.corrected_number == number)
+                .order_by(InvoiceRecord.issue_date, InvoiceRecord.created_at)
+            )
+            return [_invoice_to_domain(r) for r in rows]
 
     def list(
         self,
@@ -225,8 +245,11 @@ class InvoiceRepository:
             ).first()
             return _invoice_to_domain(r) if r else None
 
-    def next_number(self, month: int, year: int, prefix: str = "A") -> str:
-        """Kolejny numer w serii: {prefix}{n}/MM/RRRR."""
+    def next_number(self, month: int, year: int, prefix: str = "A", *, skip: int = 0) -> str:
+        """Kolejny numer w serii: {prefix}{n}/MM/RRRR.
+
+        `skip` — numer o tyle dalszy: planowanie partii faktur, ktorych rejestr jeszcze nie zna.
+        """
         with self._session() as s:
             taken = s.scalars(
                 select(InvoiceRecord.number).where(
@@ -235,7 +258,7 @@ class InvoiceRepository:
             ).all()
         heads = (n[len(prefix) :].split("/")[0] for n in taken)
         seqs = [int(h) for h in heads if h.isdigit()]
-        return f"{prefix}{max(seqs, default=0) + 1}/{month:02d}/{year}"
+        return f"{prefix}{max(seqs, default=0) + 1 + skip}/{month:02d}/{year}"
 
     def mark_sent_ksef(
         self,

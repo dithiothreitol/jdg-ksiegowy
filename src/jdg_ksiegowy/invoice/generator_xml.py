@@ -94,10 +94,13 @@ def _apply_rows(std_body, items: list[LineItem], buyer: Buyer):
     return rows.done()
 
 
-def _apply_payment(std_body, *, due, paid: bool = False):
+def _apply_payment(std_body, invoice: Invoice):
+    """Platnosc FA(3): karta (juz zaplacona w dniu `paid_at`) albo przelew z terminem i kontem."""
+    if invoice.payment_method == "card":
+        card = std_body.payment().via("card")
+        return (card.already_paid(invoice.paid_at.date()) if invoice.paid_at else card).done()
     seller = settings.seller
-    pay = std_body.payment().due_on(due).via("bank_transfer")
-    pay = pay.already_paid() if paid else pay.unpaid()
+    pay = std_body.payment().due_on(invoice.payment_due).via("bank_transfer").unpaid()
     if seller.bank_account_raw:
         pay = pay.bank_account(
             account_number=seller.bank_account_raw,
@@ -126,7 +129,7 @@ def generate_invoice_xml(invoice: Invoice) -> str:
     else:
         std = std.date_of_supply(invoice.sale_date)
     std = _apply_rows(std, invoice.items, invoice.buyer)
-    std = _apply_payment(std, due=invoice.payment_due, paid=False)
+    std = _apply_payment(std, invoice)
     return std.done().to_xml()
 
 
@@ -156,7 +159,7 @@ def _correction_xml(correction: Invoice) -> str:
         .done()
     )
     cor = _apply_rows(cor, correction.items, correction.buyer)
-    cor = _apply_payment(cor, due=correction.payment_due, paid=False)
+    cor = _apply_payment(cor, correction)
     return cor.done().to_xml()
 
 

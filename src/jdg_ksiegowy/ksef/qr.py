@@ -30,3 +30,17 @@ def qr_png(url: str) -> bytes:
     buf = io.BytesIO()
     segno.make_qr(url, error="m").save(buf, kind="png", scale=6, border=4)
     return buf.getvalue()
+
+
+def qr_svg(url: str) -> str:
+    """SVG kodu QR (jak `qr_png`) dla wizualizacji robionej poza jdg, np. PDF faktury w grze.
+
+    Element `<svg>` bez deklaracji XML, z width/height i viewBox — skaluje sie bez rozmycia.
+    """
+    qr = segno.make_qr(url, error="m")
+    width, height = qr.symbol_size(scale=4, border=4)
+    buf = io.BytesIO()
+    qr.save(buf, kind="svg", scale=4, border=4, xmldecl=False, omitsize=True, svgclass=None,
+            lineclass=None, nl=False)  # fmt: skip
+    svg = buf.getvalue().decode("ascii")
+    return svg.replace("<svg ", f'<svg width="{width}" height="{height}" ', 1)

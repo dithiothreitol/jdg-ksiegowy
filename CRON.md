@@ -28,7 +28,11 @@ Rejestrowane raz; OpenClaw przechowuje je miedzy restartami.
 openclaw cron add "0 9 17 * *" "Uruchom \`jdg status\` i przypomnij o ryczalcie i ZUS (termin 20.) z kwotami."
 openclaw cron add "0 9 22 * *" "Uruchom \`jdg jpk build\`, pokaz P_51 i zapytaj, czy wyslac JPK (skill vat-jpk)."
 openclaw cron add "0 9 28 * *" "Uruchom \`jdg invoice list --unpaid\` i \`jdg status\`; zapytaj, czy wyslac do KSeF faktury bez numeru KSeF."
+openclaw cron add "0 10 * * 1-5" "Uruchom \`jdg game pending\` i zapytaj, czy wystawic faktury z gry Powiatowka (skill faktury)."
 ```
+
+`jdg game sync` (wystawienie, KSeF i zgloszenie w grze) tez nigdy nie startuje z crona —
+cron albo agent moze najwyzej pokazac `jdg game pending`.
 
 Agent wysyla cos dopiero po odpowiedzi "tak" od uzytkownika — skille opisuja protokol
 dwufazowy (kod wyjscia 4 + token).

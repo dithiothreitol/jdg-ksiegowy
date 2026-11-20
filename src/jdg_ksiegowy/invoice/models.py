@@ -7,6 +7,7 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, Field, computed_field, field_validator, model_validator
 
@@ -25,6 +26,10 @@ class InvoiceStatus(StrEnum):
 class InvoiceKind(StrEnum):
     VAT = "VAT"  # faktura podstawowa
     KOR = "KOR"  # faktura korygujaca (pozycje roznicowe, kwoty ujemne = zmniejszenie)
+
+
+# Forma platnosci FA(3) (nazwy jak w ksef2): przelew z terminem albo karta (np. Stripe).
+PaymentMethod = Literal["bank_transfer", "card"]
 
 
 class OfferStatus(StrEnum):
@@ -153,9 +158,14 @@ class Invoice(BaseModel):
     ksef_sent_at: datetime | None = None
     ksef_acquired_at: datetime | None = None
     paid_at: datetime | None = None
+    # Karta: sprzedaz juz oplacona (FA(3) Zaplacono + DataZaplaty z `paid_at`), bez terminu i konta.
+    payment_method: PaymentMethod = "bank_transfer"
     docx_path: str | None = None
     xml_path: str | None = None
     notes: str | None = None
+    # Identyfikator faktury w systemie zrodlowym, np. "powiatowka:<uuid>" — unikalny w rejestrze,
+    # wiec ta sama sprzedaz nie zostanie wystawiona drugi raz.
+    external_id: str | None = None
     # Tylko korekty (kind=KOR): faktura korygowana i przyczyna
     corrected_number: str | None = None
     corrected_ksef_number: str | None = None

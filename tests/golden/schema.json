@@ -1588,6 +1588,709 @@
     },
     {
       "confirmable": false,
+      "help": "Faktury zatwierdzone w grze: planowane numery jdg i to, czego jdg nie wystawi.",
+      "name": "game pending",
+      "output_schema": {
+        "$defs": {
+          "GameInvoiceView": {
+            "description": "Faktura z gry i to, co zrobi z nia `jdg game sync`.",
+            "properties": {
+              "action": {
+                "enum": [
+                  "issue",
+                  "send",
+                  "report",
+                  "wait",
+                  "conflict",
+                  "fail"
+                ],
+                "title": "Action",
+                "type": "string"
+              },
+              "buyer": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Buyer"
+              },
+              "buyer_nip": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Buyer Nip"
+              },
+              "corrects": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Corrects"
+              },
+              "gross": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Gross"
+              },
+              "id": {
+                "title": "Id",
+                "type": "string"
+              },
+              "kind": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Kind"
+              },
+              "ksef_number": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Ksef Number"
+              },
+              "number": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Number"
+              },
+              "problem": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Problem"
+              },
+              "requested_at": {
+                "anyOf": [
+                  {
+                    "format": "date",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Requested At"
+              },
+              "sale_date": {
+                "anyOf": [
+                  {
+                    "format": "date",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Sale Date"
+              },
+              "warnings": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Warnings",
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "action",
+              "number",
+              "corrects",
+              "buyer",
+              "buyer_nip",
+              "gross",
+              "sale_date",
+              "requested_at",
+              "ksef_number",
+              "problem"
+            ],
+            "title": "GameInvoiceView",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "conflicts": {
+            "title": "Conflicts",
+            "type": "integer"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "gross_to_issue": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Gross To Issue"
+          },
+          "invoices": {
+            "items": {
+              "$ref": "#/$defs/GameInvoiceView"
+            },
+            "title": "Invoices",
+            "type": "array"
+          },
+          "ksef_env": {
+            "title": "Ksef Env",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "to_fail": {
+            "title": "To Fail",
+            "type": "integer"
+          },
+          "to_issue": {
+            "title": "To Issue",
+            "type": "integer"
+          },
+          "to_report": {
+            "title": "To Report",
+            "type": "integer"
+          },
+          "waiting": {
+            "title": "Waiting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source",
+          "ksef_env",
+          "count",
+          "to_issue",
+          "to_report",
+          "waiting",
+          "conflicts",
+          "to_fail",
+          "gross_to_issue",
+          "invoices",
+          "note"
+        ],
+        "title": "GamePendingView",
+        "type": "object"
+      },
+      "params": [],
+      "read_only": true
+    },
+    {
+      "confirmable": false,
+      "help": "Sprzedaż w grze bez faktur i zwroty za miesiąc (B2C) — jdg nie księguje ich w JPK.",
+      "name": "game summary",
+      "output_schema": {
+        "$defs": {
+          "GameRefundView": {
+            "properties": {
+              "currency": {
+                "title": "Currency",
+                "type": "string"
+              },
+              "first_at": {
+                "format": "date",
+                "title": "First At",
+                "type": "string"
+              },
+              "last_at": {
+                "format": "date",
+                "title": "Last At",
+                "type": "string"
+              },
+              "net": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "title": "Net"
+              },
+              "order": {
+                "title": "Order",
+                "type": "string"
+              },
+              "source": {
+                "title": "Source",
+                "type": "string"
+              },
+              "status": {
+                "title": "Status",
+                "type": "string"
+              },
+              "total": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "title": "Total"
+              },
+              "vat": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "title": "Vat"
+              }
+            },
+            "required": [
+              "first_at",
+              "last_at",
+              "source",
+              "order",
+              "total",
+              "net",
+              "vat",
+              "currency",
+              "status"
+            ],
+            "title": "GameRefundView",
+            "type": "object"
+          },
+          "GameSaleView": {
+            "properties": {
+              "currency": {
+                "title": "Currency",
+                "type": "string"
+              },
+              "date": {
+                "format": "date",
+                "title": "Date",
+                "type": "string"
+              },
+              "gross": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "title": "Gross"
+              },
+              "net": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "title": "Net"
+              },
+              "order": {
+                "title": "Order",
+                "type": "string"
+              },
+              "source": {
+                "title": "Source",
+                "type": "string"
+              },
+              "vat": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "title": "Vat"
+              }
+            },
+            "required": [
+              "date",
+              "source",
+              "order",
+              "gross",
+              "net",
+              "vat",
+              "currency"
+            ],
+            "title": "GameSaleView",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "gross": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Gross"
+          },
+          "month": {
+            "title": "Month",
+            "type": "string"
+          },
+          "net": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Net"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Rate"
+          },
+          "refunds": {
+            "items": {
+              "$ref": "#/$defs/GameRefundView"
+            },
+            "title": "Refunds",
+            "type": "array"
+          },
+          "refunds_gross": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Refunds Gross"
+          },
+          "refunds_net": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Refunds Net"
+          },
+          "refunds_vat": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Refunds Vat"
+          },
+          "sales": {
+            "items": {
+              "$ref": "#/$defs/GameSaleView"
+            },
+            "title": "Sales",
+            "type": "array"
+          },
+          "vat": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Vat"
+          }
+        },
+        "required": [
+          "month",
+          "rate",
+          "count",
+          "gross",
+          "net",
+          "vat",
+          "refunds_gross",
+          "refunds_net",
+          "refunds_vat",
+          "sales",
+          "refunds",
+          "note"
+        ],
+        "title": "GameSalesView",
+        "type": "object"
+      },
+      "params": [
+        {
+          "choices": null,
+          "default": null,
+          "flags": [
+            "--month"
+          ],
+          "help": "Miesiąc RRRR-MM (domyślnie poprzedni).",
+          "kind": "option",
+          "multiple": false,
+          "name": "month",
+          "required": false,
+          "type": "str"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "confirmable": true,
+      "help": "Wystaw faktury z gry, wyślij do KSeF i zgłoś w grze (wymaga potwierdzenia).",
+      "name": "game sync",
+      "output_schema": {
+        "$defs": {
+          "GameSyncItem": {
+            "properties": {
+              "buyer": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Buyer"
+              },
+              "gross": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Gross"
+              },
+              "id": {
+                "title": "Id",
+                "type": "string"
+              },
+              "ksef_number": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Ksef Number"
+              },
+              "message": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Message"
+              },
+              "number": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Number"
+              },
+              "outcome": {
+                "enum": [
+                  "issued",
+                  "reported",
+                  "waiting",
+                  "conflict",
+                  "failed",
+                  "error"
+                ],
+                "title": "Outcome",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "outcome",
+              "number",
+              "buyer",
+              "gross",
+              "ksef_number",
+              "message"
+            ],
+            "title": "GameSyncItem",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "conflicts": {
+            "title": "Conflicts",
+            "type": "integer"
+          },
+          "env": {
+            "title": "Env",
+            "type": "string"
+          },
+          "errors": {
+            "title": "Errors",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "invoices": {
+            "items": {
+              "$ref": "#/$defs/GameSyncItem"
+            },
+            "title": "Invoices",
+            "type": "array"
+          },
+          "issued": {
+            "title": "Issued",
+            "type": "integer"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "reported": {
+            "title": "Reported",
+            "type": "integer"
+          },
+          "waiting": {
+            "title": "Waiting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "env",
+          "issued",
+          "reported",
+          "waiting",
+          "conflicts",
+          "failed",
+          "errors",
+          "invoices",
+          "note"
+        ],
+        "title": "GameSyncView",
+        "type": "object"
+      },
+      "params": [
+        {
+          "choices": null,
+          "default": null,
+          "flags": [
+            "--confirm"
+          ],
+          "help": "Token z podsumowania.",
+          "kind": "option",
+          "multiple": false,
+          "name": "confirm",
+          "required": false,
+          "type": "str"
+        }
+      ],
+      "read_only": false
+    },
+    {
+      "confirmable": false,
       "help": "Faktura korygująca: pozycje różnicowe (ujemna cena = zmniejszenie).",
       "name": "invoice correct",
       "output_schema": {

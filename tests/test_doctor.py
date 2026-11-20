@@ -116,6 +116,23 @@ class TestFormatReport:
         assert "Gotowość" in text
 
 
+@pytest.mark.parametrize(
+    ("url", "token", "level"),
+    [
+        ("", "", "warn"),  # integracja z gra wylaczona
+        ("https://powiatowka.example", "t", "ok"),
+        ("http://localhost:3000", "t", "ok"),  # lokalna gra
+        ("http://powiatowka.example", "t", "error"),  # token otwartym tekstem
+        ("https://powiatowka.example", "", "error"),
+    ],
+)
+def test_powiatowka_config(fresh_settings, monkeypatch, url, token, level):
+    monkeypatch.setattr(fresh_settings.powiatowka, "url", url)
+    monkeypatch.setattr(fresh_settings.powiatowka, "token", token)
+    findings = [f for f in run_doctor().findings if f.area == "powiatowka"]
+    assert [f.level for f in findings] == [level]
+
+
 def test_missing_zus_params_for_current_year_is_warning(fresh_settings, monkeypatch):
     from jdg_ksiegowy import doctor
 

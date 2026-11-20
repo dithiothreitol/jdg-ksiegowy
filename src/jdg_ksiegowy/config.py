@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -188,6 +189,29 @@ class CalendarConfig(BaseSettings):
         return self.enabled and bool(self.credentials_path)
 
 
+class PowiatowkaConfig(BaseSettings):
+    """API operatora gry Powiatowka — faktury ze sprzedazy w grze (`jdg game`)."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="POWIATOWKA_",
+        env_file=ENV_FILE,
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    url: str = ""  # adres gry, np. https://powiatowka.com
+    token: str = ""  # token operatora (naglowek Authorization: Bearer)
+
+    def is_configured(self) -> bool:
+        return bool(self.url and self.token)
+
+    def is_secure(self) -> bool:
+        """Token idzie w naglowku: tylko https:// (http:// wylacznie dla lokalnej gry)."""
+        parts = urlsplit(self.url)
+        local = parts.hostname in ("localhost", "127.0.0.1", "::1")
+        return parts.scheme == "https" or (parts.scheme == "http" and local)
+
+
 class Settings(BaseSettings):
     """Glowna konfiguracja aplikacji."""
 
@@ -203,6 +227,7 @@ class Settings(BaseSettings):
     ocr: OCRConfig = OCRConfig()
     smtp: SMTPConfig = SMTPConfig()
     calendar: CalendarConfig = CalendarConfig()
+    powiatowka: PowiatowkaConfig = PowiatowkaConfig()
     anthropic_api_key: str = ""
     libreoffice_bin: str = Field(default="", alias="LIBREOFFICE_BIN")
     backup_key: str = ""  # klucz Fernet szyfrowania backupow (BACKUP_KEY)

@@ -295,5 +295,6 @@ def show_config() -> ConfigView:
             "SMTP_PASSWORD": bool(settings.smtp.password),
             "ANTHROPIC_API_KEY": bool(settings.anthropic_api_key),
             "BACKUP_KEY": bool(settings.backup_key),
+            "POWIATOWKA_TOKEN": bool(settings.powiatowka.token),
         },
     )
