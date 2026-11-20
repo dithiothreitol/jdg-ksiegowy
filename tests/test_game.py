@@ -19,6 +19,7 @@ from jdg_ksiegowy.cli.main import cli
 from jdg_ksiegowy.cli.output import STATE
 from jdg_ksiegowy.ksef.client import KSeFClient, KSeFResult
 from jdg_ksiegowy.ksef.qr import qr_svg
+from jdg_ksiegowy.powiatowka.client import PowiatowkaClient
 from jdg_ksiegowy.powiatowka.mapping import unit_price_for
 from jdg_ksiegowy.registry.repository import InvoiceRepository
 
@@ -329,6 +330,19 @@ def test_unrepresentable_gross_is_reported_as_failed(game, ksef):
     assert InvoiceRepository().list() == [] and ksef == []
 
 
+def test_split_other_than_the_games_pdf_is_failed(game, ksef):
+    """Gra dzieli brutto calosci (63,41 + 14,59), jdg kazda pozycje (63,42 + 14,58): PDF z gry
+    pokazalby inne kwoty niz faktura w KSeF, wiec jdg jej nie wystawia."""
+    invoice = sale(items=[GOLD, PAINT], gross=7800, net=6341, vat=1459)
+    game.invoices = [invoice]
+
+    done = sync_confirmed()
+
+    reason = game.failed[invoice["id"]]
+    assert done["failed"] == 1 and "63,42/14,58" in reason and "63,41/14,59" in reason
+    assert InvoiceRepository().list() == [] and ksef == []
+
+
 def test_foreign_currency_and_buyer_are_failed_with_reason(game, ksef):
     eur, foreign = sale(currency="EUR"), sale(buyer={**COMPANY, "country": "DE", "nip": None})
     game.invoices = [eur, foreign]
@@ -337,6 +351,20 @@ def test_foreign_currency_and_buyer_are_failed_with_reason(game, ksef):
 
     assert "EUR" in game.failed[eur["id"]] and "DE" in game.failed[foreign["id"]]
     assert InvoiceRepository().list() == []
+
+
+def test_failed_reason_has_no_characters_the_game_refuses(game):
+    """Gra odrzuca w opisie bledu <>{} i znaki sterujace (HTTP 400) — np. z bledu XSD."""
+    invoice_id = uuid4()
+    xsd = "Element '{http://crd.gov.pl/wzor/2025/06/25/13775/}P_3A':\n\twartość <za długa>\x07"
+
+    with PowiatowkaClient(URL, TOKEN) as api:
+        api.report_failed(invoice_id, xsd + " 🚗" * 300)  # emoji: dwie jednostki UTF-16
+
+    sent = game.failed[str(invoice_id)]
+    assert sent.startswith("Element '(http://crd.gov.pl/wzor/2025/06/25/13775/)P_3A': wartość")
+    assert "‹za długa›" in sent and not re.search(r"[<>{}\x00-\x1f\x7f]", sent)
+    assert len(sent.encode("utf-16-le")) <= 1000 and sent == sent.strip()
 
 
 # --- KSeF bez numeru, konflikt z gra, token partii ------------------------------------------

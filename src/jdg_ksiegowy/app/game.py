@@ -79,6 +79,11 @@ SPLIT = (
     "i VAT {vat} zł, gra podaje {game_net} i {game_vat} zł. Wystaw ją ręcznie (metoda od brutto, "
     "art. 106e ust. 7–8 ustawy o VAT)."
 )
+SALE_SPLIT = (
+    "Netto i VAT w jdg ({net}/{vat} zł) różnią się od faktury w grze ({game_net}/{game_vat} zł), "
+    "a PDF dla nabywcy przygotowuje gra ze swoich kwot. Wystaw ją ręcznie (metoda od brutto, "
+    "art. 106e ust. 7–8 ustawy o VAT)."
+)
 WAIT_FOR_NUMBER = (
     "KSeF przyjął fakturę {number}, numer KSeF jeszcze nienadany — po `jdg ksef backfill "
     "--apply` uruchom ponownie `jdg game sync`, który zgłosi ją w grze."
@@ -338,7 +343,7 @@ def _sale(game: GameInvoice, number: str, today: date) -> Invoice:
             f"({zl(pln(game.gross))} zł)."
         )
     paid = _local(game.paid_at)
-    return Invoice(
+    invoice = Invoice(
         number=number,
         issue_date=today,
         sale_date=game.sale_date,
@@ -350,6 +355,18 @@ def _sale(game: GameInvoice, number: str, today: date) -> Invoice:
         payment_method="card",
         external_id=EXTERNAL_PREFIX + str(game.id),
     )
+    # PDF dla nabywcy robi gra z wlasnych kwot: inny podzial w KSeF dalby dwa rozne dokumenty.
+    # Przy jednej pozycji (tak wystawia gra) podzial zgadza sie zawsze, gdy brutto pasuje.
+    if (invoice.total_net, invoice.total_vat) != (pln(game.net), pln(game.vat)):
+        raise NotIssuableError(
+            SALE_SPLIT.format(
+                net=zl(invoice.total_net),
+                vat=zl(invoice.total_vat),
+                game_net=zl(pln(game.net)),
+                game_vat=zl(pln(game.vat)),
+            )
+        )
+    return invoice
 
 
 def _correction(game: GameInvoice, repo: InvoiceRepository, number: str, today: date) -> Invoice:
@@ -420,11 +437,6 @@ def _check_xml(invoice: Invoice) -> None:
 
 def _warnings(game: GameInvoice, invoice: Invoice) -> list[str]:
     warnings = []
-    if (invoice.total_net, invoice.total_vat) != (pln(game.net), pln(game.vat)):
-        warnings.append(
-            f"Netto/VAT w jdg {zl(invoice.total_net)}/{zl(invoice.total_vat)} zł, w grze "
-            f"{zl(pln(game.net))}/{zl(pln(game.vat))} zł — brutto zgodne, do JPK idą kwoty jdg."
-        )
     if game.buyer.kind == "company" and game.buyer.vat_active is False:
         warnings.append("Nabywca nie jest czynnym podatnikiem VAT (wg sprawdzenia w grze).")
     sale = game.sale_date

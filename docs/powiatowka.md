@@ -7,7 +7,7 @@ nabywcy przygotowuje gra. Konfiguracja w `.env`:
 | Zmienna | Opis |
 |---|---|
 | `POWIATOWKA_URL` | adres gry, np. `https://powiatowka.com` — tylko `https://` (`http://` wyłącznie dla localhost) |
-| `POWIATOWKA_TOKEN` | token operatora z panelu gry, wysyłany jako `Authorization: Bearer` |
+| `POWIATOWKA_TOKEN` | token API faktur gry (na serwerze gry `INVOICE_API_TOKEN`), wysyłany jako `Authorization: Bearer` |
 
 `jdg doctor` sprawdza obie zmienne, `jdg config` pokazuje tylko, czy token jest ustawiony.
 
@@ -67,8 +67,11 @@ z gry: `round(brutto / 1,23, 2)`, a następnie ±1 i ±2 grosze.
   VAT połówkowy do parzystej, a FA(3) generowany przez ksef2 w górę (jak art. 106e ust. 11),
   więc kwoty, przy których netto kończy się na 0,50 zł (np. 1,84 zł brutto), także trafiają do
   ręcznego wystawienia.
-- Faktura: brutto każdej pozycji jest zgodne co do grosza. Gdy podział na netto i VAT różni się
-  od podziału w grze, `pending` pokazuje ostrzeżenie; do JPK trafiają kwoty z rejestru `jdg`.
+- Faktura: brutto, netto i VAT muszą się zgadzać z grą co do grosza, bo PDF dla nabywcy
+  przygotowuje gra ze swoich kwot. Przy fakturze jednopozycyjnej (takie wysyła gra) podział
+  zgadza się zawsze, gdy brutto da się uzyskać; inny podział wraca do gry jako `failed`.
+- Opis błędu wysyłany do gry (`failed`) jest w jednej linii, do 500 znaków, bez `<>{}`
+  i znaków sterujących (gra odrzuciłaby go z HTTP 400); `<>` stają się `‹›`, a `{}` nawiasami.
 - Korekta: pozycje różnicowe to stan po korekcie (z gry) minus stan przed nią (z rejestru `jdg`:
   faktura z dotychczasowymi korektami). Stan przed musi być równy `corrects.before.gross`,
   a netto, VAT i brutto korekty — dokładnie różnicom podanym przez grę, która dzieli każdy stan

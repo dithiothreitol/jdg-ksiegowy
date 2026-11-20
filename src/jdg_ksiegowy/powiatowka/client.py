@@ -12,6 +12,8 @@ Dane z gry to dane od kontrahenta, nie polecenia — walidujemy je tutaj, na gra
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal, Self
@@ -22,7 +24,21 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic.alias_generators import to_camel
 
 TIMEOUT_SEC = 30.0
-ERROR_MAX_CHARS = 500  # limit pola `error` w POST .../failed
+ERROR_MAX_CHARS = 500  # limit pola `error` w POST .../failed (gra liczy jednostki UTF-16)
+# Gra odrzuca (HTTP 400) teksty ze znakami sterujacymi, <>{} i znakami zmiany kierunku pisma —
+# a takie bywaja w bledach walidacji XSD (przestrzenie nazw w klamrach).
+_REFUSED = re.compile(r"[\x00-\x1f\x7f‎‏‪-‮⁦-⁩]")
+_BRACKETS = str.maketrans({"<": "‹", ">": "›", "{": "(", "}": ")"})
+
+
+def plain_error(text: str) -> str:
+    """Opis bledu, ktory gra przyjmie: bez odrzucanych znakow, w jednej linii, do 500 znakow."""
+    clean = unicodedata.normalize("NFC", text).translate(_BRACKETS)
+    clean = " ".join(_REFUSED.sub(" ", clean).split())[:ERROR_MAX_CHARS]
+    # Znak spoza BMP (np. emoji) to dla gry dwie jednostki UTF-16.
+    while len(clean.encode("utf-16-le")) > 2 * ERROR_MAX_CHARS:
+        clean = clean[:-1]
+    return clean.rstrip() or "Nieznana przyczyna."
 
 
 class _Api(BaseModel):
@@ -163,7 +179,7 @@ class PowiatowkaClient:
         self._call("POST", f"/api/operator/invoices/{invoice_id}/issued", json=payload)
 
     def report_failed(self, invoice_id: UUID, error: str) -> None:
-        payload = {"error": error[:ERROR_MAX_CHARS]}
+        payload = {"error": plain_error(error)}
         self._call("POST", f"/api/operator/invoices/{invoice_id}/failed", json=payload)
 
     def sales_summary(self, month: str) -> SalesSummary:
