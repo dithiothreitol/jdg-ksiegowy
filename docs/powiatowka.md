@@ -44,6 +44,9 @@ albo nieudanym zgłoszeniu w grze niczego nie wystawia drugi raz, tylko wykonuje
   uruchomić `jdg ksef backfill --apply`, a następnie ponownie `jdg game sync`.
 - Błąd po zapisie faktury w rejestrze (KSeF, sieć, gra) nie jest zgłaszany jako `failed`,
   ponieważ faktura już istnieje; kolejny `sync` dokończy brakujące kroki.
+- Jeżeli przebieg przerwał się w trakcie wysyłki do KSeF, kolejny `sync` wyśle fakturę ponownie.
+  Gdy KSeF uzna ją za duplikat (ma już fakturę o tym numerze), wynikiem jest `error`; wtedy
+  `jdg ksef backfill --apply` dopisze numer KSeF, a następny `sync` zgłosi fakturę w grze.
 - Odpowiedź HTTP 409 na zgłoszenie oznacza, że sprzedaż w grze zmieniono lub anulowano po
   pobraniu faktury. `jdg` zapisuje to w dzienniku (`game.conflict`) i nie ponawia zgłoszenia,
   a fakturę trzeba poprawić ręcznie w jdg i KSeF (np. korektą).
