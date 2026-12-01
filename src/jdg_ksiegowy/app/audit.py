@@ -44,3 +44,13 @@ def recent(limit: int = 50) -> list[AuditRecord]:
     init_db()
     with get_session() as s:
         return list(s.scalars(select(AuditRecord).order_by(AuditRecord.id.desc()).limit(limit)))
+
+
+def logged(action: str, target: str) -> bool:
+    """Czy dziennik ma wpis tej czynnosci dla celu (np. odmowe zgloszenia faktury przez gre)."""
+    init_db()
+    with get_session() as s:
+        query = select(AuditRecord.id).where(
+            AuditRecord.action == action, AuditRecord.target == target
+        )
+        return s.scalar(query.limit(1)) is not None

@@ -1,6 +1,6 @@
 ---
 name: faktury
-description: Faktury sprzedazy JDG — wystawianie (XML FA(3) + DOCX), faktury wielopozycyjne i dla UE, korekty, sprawdzenie kontrahenta na Bialej liscie MF, wysylka do KSeF, wysylka PDF mailem, zaplaty (oznaczanie, import wyciagu CSV), kontrakty cykliczne. Uzyj gdy user mowi "wystaw fakture", "faktura dla...", "faktura korygujaca / korekta faktury / rabat", "sprawdz kontrahenta / NIP", "wyslij do KSeF", "wyslij fakture mailem", "oznacz jako zaplacona", "kto mi nie zaplacil", "import wyciagu", "faktura co miesiac / kontrakt cykliczny".
+description: Faktury sprzedazy JDG — wystawianie (XML FA(3) + DOCX), faktury wielopozycyjne i dla UE, korekty, sprawdzenie kontrahenta na Bialej liscie MF, wysylka do KSeF, wysylka PDF mailem, zaplaty (oznaczanie, import wyciagu CSV), kontrakty cykliczne, faktury ze sprzedazy w grze Powiatowka. Uzyj gdy user mowi "wystaw fakture", "faktura dla...", "faktura korygujaca / korekta faktury / rabat", "sprawdz kontrahenta / NIP", "wyslij do KSeF", "wyslij fakture mailem", "oznacz jako zaplacona", "kto mi nie zaplacil", "import wyciagu", "faktura co miesiac / kontrakt cykliczny", "faktury z gry / z Powiatowki", "sprzedaz w grze bez faktur".
 ---
 
 # Faktury sprzedazy
@@ -112,7 +112,28 @@ od 1.04.2026) jest blokowany — najpierw `jdg ksef send`.
   pokaz userowi przyczyne.
   Wysylka do KSeF i mailem nadal wymaga potwierdzenia jak wyzej.
 
+## Faktury z gry Powiatowka
+
+Gra zatwierdza faktury do zamowien oplaconych karta (firma z NIP albo osoba prywatna). Asystent
+je wystawia, wysyla do KSeF i odsyla grze numer, numer KSeF i kod QR; PDF i mail robi gra.
+
+- `jdg game pending` — podglad bez zmian: planowane numery jdg, kwoty i `action` kazdej faktury:
+  `issue` (wystawi), `send` (dosle do KSeF), `report` (tylko zglosi w grze), `wait` (czeka na
+  numer KSeF), `conflict` (gra odrzucila zgloszenie), `fail` (nie wystawi — przyczyna w `problem`
+  trafi do gry). Pokaz userowi `problem` i `warnings` (np. faktura na zadanie po sprzedazy).
+- `jdg game sync` — dwufazowo jak `ksef send`: pierwsze wywolanie zwraca podsumowanie calej partii
+  i `token`, nic nie wysyla. Po wyraznym "tak" dla tego podsumowania: `jdg game sync --confirm <token>`.
+  Zmiana listy faktur w grze uniewaznia token — pokaz nowe podsumowanie. Wynik per faktura:
+  `issued`, `reported`, `waiting` (KSeF bez numeru: `jdg ksef backfill --apply`, potem znowu sync),
+  `failed` (gra dostala przyczyne), `conflict` (reczna korekta w rejestrze i KSeF, bez ponawiania),
+  `error` (ponow sync — nic nie zostanie wystawione dwa razy).
+- Kwot, ktorych nie da sie uzyskac z VAT liczonym od netto (np. 899,00 zl), asystent nie wystawia —
+  user wystawia je recznie metoda od brutto. Nie licz kwot sam i nie zmieniaj ich.
+- `jdg game summary --month 2026-10` — sprzedaz w grze bez faktur i osobno zwroty Stripe za miesiac.
+  Nie trafiaja jeszcze do JPK_V7M z rejestru: powiedz userowi, ze trzeba je ujac recznie.
+
 ## Dane z .env
 
 Sprzedawca: `SELLER_*`. KSeF: `KSEF_ENV` (test|demo|prod), `KSEF_TOKEN`. Mail: `SMTP_*`.
+Gra: `POWIATOWKA_URL`, `POWIATOWKA_TOKEN`.
 Kod 3 (`CONFIG_MISSING`) → powiedz userowi, co uzupelnic (pole `hint`); nie edytuj `.env` sam.

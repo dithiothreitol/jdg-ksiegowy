@@ -74,6 +74,7 @@ Honest state per feature &mdash; see [Status](#status) below for the full pictur
 - **Foreign invoices** &mdash; NP VAT code, EU buyers (KodUE + NrVatUE), non-EU (BrakID)
 - **Recurring contracts** &mdash; auto-fakturowanie miesięczne for subscription clients
 - **Email delivery** &mdash; PDF via LibreOffice-headless + SMTP, Polish body text
+- **Game sales (Powiatówka)** &mdash; `jdg game sync` issues the invoices approved in the game (paid by card via Stripe), sends them to KSeF and reports number + KSeF number + QR back to the game; idempotent, two-phase ([docs/powiatowka.md](docs/powiatowka.md))
 
 **Expenses & OCR**
 - **Expense registry** &mdash; purchase invoices in SQLite with categories and `vat_deduction_pct` (0-100) for partial VAT deduction (e.g. 50% for personal car used for business)
@@ -129,6 +130,7 @@ Verified against the actual codebase on 2026-11-13 (v1.0.0):
 | Invoice corrections (FA KOR) | **Shipped** | [test_invoice_correction.py](tests/test_invoice_correction.py) |
 | Foreign invoices (NP, EU VAT, BrakID) | **Shipped** | [test_foreign_invoices.py](tests/test_foreign_invoices.py) |
 | Recurring contracts (auto-invoicing) | **Shipped** | `jdg contract` — [contracts/runner.py](src/jdg_ksiegowy/contracts/runner.py) |
+| Powiatówka game invoices (KSeF + report back) | **Shipped** | `jdg game` — [app/game.py](src/jdg_ksiegowy/app/game.py), [test_game.py](tests/test_game.py) |
 | OCR purchase invoices (Pixtral + Claude) | **Shipped** | [expenses/ocr.py](src/jdg_ksiegowy/expenses/ocr.py) |
 | Email delivery (LibreOffice PDF + SMTP) | **Shipped** | [invoice/mailer.py](src/jdg_ksiegowy/invoice/mailer.py), [invoice/pdf.py](src/jdg_ksiegowy/invoice/pdf.py) |
 | Expense registry + VAT deduction in JPK | **Shipped** | [expenses/models.py](src/jdg_ksiegowy/expenses/models.py), [test_jpk_with_expenses.py](tests/test_jpk_with_expenses.py) |
@@ -259,9 +261,27 @@ jdg jpk submit data/jpk/JPK_V7M_2026_10.xml   # MF gateway, UPO saved; `jdg jpk 
 jdg status                                    # upcoming deadlines, unpaid invoices
 ```
 
-Irreversible commands (`ksef send`, `jpk submit`, `invoice mail`) are two-phase: without a
-terminal they exit with code 4 and a confirmation token; the action runs only when repeated
-with `--confirm <token>` after a human approves the summary.
+Irreversible commands (`ksef send`, `jpk submit`, `invoice mail`, `game sync`) are two-phase:
+without a terminal they exit with code 4 and a confirmation token; the action runs only when
+repeated with `--confirm <token>` after a human approves the summary.
+
+### Invoices from the Powiatówka game
+
+The game approves invoices for orders already paid by card (Stripe); `jdg` issues them, sends
+them to KSeF and reports the invoice number, KSeF number and verification QR back to the game,
+which renders the PDF and e-mails the buyer. Set `POWIATOWKA_URL` and `POWIATOWKA_TOKEN`, then:
+
+```bash
+jdg game pending                    # preview: planned numbers, amounts, what cannot be issued
+jdg game sync                       # summary of the whole batch + token (sends nothing)
+jdg game sync --confirm <token>     # issue, KSeF, report to the game (per-invoice result)
+jdg game summary --month 2026-10    # sales without invoices + refunds, for manual booking
+```
+
+Re-running `sync` never issues the same sale twice (the game invoice id is stored with the jdg
+invoice); it only finishes what is missing. Amounts that net-based VAT cannot reproduce (e.g.
+899,00 zł) are reported back to the game as failed and have to be invoiced by hand. Details and
+limits: [docs/powiatowka.md](docs/powiatowka.md).
 
 Full guide: [INSTALL.md](INSTALL.md)
 
@@ -270,7 +290,7 @@ Full guide: [INSTALL.md](INSTALL.md)
 ### Claude Code and Codex plugin
 
 The same plugin works in OpenClaw, Claude Code and Codex: skills that know the Polish rules plus
-an MCP server `jdg` whose 34 tools are exactly the commands from `jdg schema` (same parameters,
+an MCP server `jdg` whose 37 tools are exactly the commands from `jdg schema` (same parameters,
 same JSON envelope). Secrets (KSeF token, MF data, SMTP) stay in the MCP server process.
 
 ```bash
@@ -283,7 +303,7 @@ codex plugin marketplace add ./ && codex plugin add jdg-ksiegowy@jdg-ksiegowy
 From GitHub: `/plugin install jdg-ksiegowy --marketplace dithiothreitol/jdg-ksiegowy` (Claude Code)
 or `codex plugin marketplace add dithiothreitol/jdg-ksiegowy`.
 
-Irreversible tools (`ksef_send`, `invoice_mail`, `jpk_submit`) return a summary and a token
+Irreversible tools (`ksef_send`, `invoice_mail`, `jpk_submit`, `game_sync`) return a summary and a token
 first. The plugin hook (`PreToolUse`) makes Claude Code ask *you* before the call that carries the
 token, so the model cannot approve on your behalf. Routing and safety behaviour is covered by an
 eval suite: `claude plugin eval plugins/jdg-ksiegowy --ablation none`.
@@ -309,6 +329,8 @@ All business data is in `.env` (never hardcoded). See [`.env.example`](.env.exam
 | `KSEF_ENV` | No | `test` (default) &rarr; switch to `prod` when ready |
 | `KSEF_TOKEN` | For KSeF | Generate at ksef.mf.gov.pl |
 | `MF_*` | For JPK submit | *dane autoryzujace* &mdash; see [INSTALL.md](INSTALL.md) |
+| `POWIATOWKA_URL` | For `jdg game` | `https://powiatowka.com` (https only; http just for localhost) |
+| `POWIATOWKA_TOKEN` | For `jdg game` | Operator token from the game (sent as `Authorization: Bearer`) |
 
 ---
 
@@ -389,6 +411,7 @@ Built for 2026 regulations:
 - Sprawdzanie kontrahenta na **Bialej liscie MF**, numer KSeF i **kod QR** na fakturze
 - **Cykliczne kontrakty** &mdash; auto-fakturowanie miesieczne dla stalych klientow
 - Wysylka faktury mailem jako **PDF** (LibreOffice + SMTP)
+- **Faktury ze sprzedazy w grze Powiatowka** &mdash; `jdg game pending` &rarr; `jdg game sync` &rarr; potwierdzenie: wystawienie, KSeF i zgloszenie numeru z kodem QR w grze ([docs/powiatowka.md](docs/powiatowka.md))
 
 **Koszty i OCR**
 - **OCR faktur zakupu** &mdash; lokalny model wizyjny (Ollama) + fallback Claude, wynik wg schematu JSON i kontrole (NIP, netto + VAT = brutto) przed zapisem

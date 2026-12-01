@@ -188,7 +188,7 @@ docker compose ps
 # Raz: rejestracja narzędzi jdg w OpenClaw (zapisuje się w volume openclaw-state)
 docker compose exec openclaw sh -c 'openclaw mcp add jdg --url http://jdg-mcp:8765/mcp \
   --transport streamable-http --header "Authorization=Bearer $JDG_MCP_TOKEN"'
-docker compose exec openclaw openclaw mcp probe jdg     # oczekiwane: jdg: 34 tools
+docker compose exec openclaw openclaw mcp probe jdg     # oczekiwane: jdg: 37 tools
 ```
 
 ### 2.5 Konfiguracja modelu agenta OpenClaw (Claude API)

@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^mcp__plugin_jdg-ksiegowy_jdg__(invoice_mail|jpk_submit|ksef_send)$",
+        "matcher": "^mcp__plugin_jdg-ksiegowy_jdg__(game_sync|invoice_mail|jpk_submit|ksef_send)$",
         "hooks": [
           {
             "type": "command",

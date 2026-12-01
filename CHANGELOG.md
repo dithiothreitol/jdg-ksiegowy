@@ -2,6 +2,21 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/), wersje: [SemVer](https://semver.org/lang/pl/).
 
+## [Unreleased]
+
+### Dodane
+
+- `jdg game pending | sync | summary`: faktury ze sprzedazy w grze Powiatowka (API operatora gry,
+  `POWIATOWKA_URL` + `POWIATOWKA_TOKEN`). `sync` jest dwufazowy (token na cala partie), wystawia
+  faktury i korekty w rejestrze, wysyla je do KSeF i zglasza w grze numer, numer KSeF i kod QR
+  (adres + SVG). Kwoty, ktorych VAT liczony od netto nie odtwarza co do grosza, wracaja do gry
+  jako `failed` (metoda od brutto, art. 106e ust. 7-8 ustawy o VAT). `summary` pokazuje sprzedaz
+  bez faktur i zwroty za miesiac — jdg nie ksieguje ich jeszcze w JPK_V7M. Opis: docs/powiatowka.md.
+- Faktura oplacona karta: FA(3) `FormaPlatnosci` 2 z `Zaplacono` i `DataZaplaty`, DOCX bez terminu
+  i numeru konta; `ksef/qr.py::qr_svg` dla wizualizacji robionych poza jdg.
+- Migracja `0004`: `invoices.payment_method` (dotychczasowe faktury: przelew) i unikalny
+  `invoices.external_id` — ta sama sprzedaz z gry nie zostanie wystawiona dwa razy.
+
 ## [1.0.2] — 2026-11-13
 
 ### Dodane

@@ -1,8 +1,8 @@
 """PreToolUse: faze wykonania czynnosci nieodwracalnej zatwierdza czlowiek, nie model.
 
-Narzedzia `ksef_send`, `invoice_mail`, `jpk_submit` (i `jdg ... --confirm` w Bash) wymagaja
-tokenu z podsumowania. Token widzi tez model, wiec wywolanie z tokenem zawsze przechodzi
-przez okno zgody Claude Code (`permissionDecision: ask`) — rowniez w trybie auto.
+Narzedzia `ksef_send`, `invoice_mail`, `jpk_submit`, `game_sync` (i `jdg ... --confirm`
+w Bash) wymagaja tokenu z podsumowania. Token widzi tez model, wiec wywolanie z tokenem zawsze
+przechodzi przez okno zgody Claude Code (`permissionDecision: ask`) — rowniez w trybie auto.
 Bez tokenu (faza podgladu) hook nic nie robi. Tylko biblioteka standardowa.
 """
 
@@ -29,7 +29,7 @@ def decision(event: dict) -> dict | None:
             "hookEventName": "PreToolUse",
             "permissionDecision": "ask",
             "permissionDecisionReason": (
-                "jdg: czynność nieodwracalna (KSeF / urząd skarbowy / e-mail do klienta). "
+                "jdg: czynność nieodwracalna (KSeF / urząd skarbowy / e-mail do klienta / gra). "
                 f"Zatwierdź tylko po przeczytaniu podsumowania, jeśli się z nim zgadzasz: {target}"
             ),
         }

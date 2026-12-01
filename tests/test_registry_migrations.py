@@ -166,7 +166,26 @@ def test_migration_is_idempotent(tmp_path):
     db.upgrade(engine)
     db.upgrade(engine)  # drugie wywolanie nic nie robi
     with engine.connect() as c:
-        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0003"
+        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0004"
+
+
+def test_external_id_is_unique_and_payment_method_defaults_to_transfer(isolated_db):
+    """0004: istniejace faktury dostaja przelew; ta sama sprzedaz z gry nie wejdzie dwa razy."""
+    from sqlalchemy.exc import IntegrityError
+
+    from jdg_ksiegowy.registry.repository import InvoiceRepository
+    from tests.helpers import InvoiceRow
+
+    repo = InvoiceRepository()
+    first = InvoiceRow(number="A1/11/2026", issue_date=date(2026, 11, 3), total_net=Decimal("10"))
+    repo.save(first.to_domain())
+    assert repo.get("A1/11/2026").payment_method == "bank_transfer"
+
+    repo.save(first.to_domain().model_copy(update={"number": "A2/11/2026", "external_id": "g:1"}))
+    duplicate = first.to_domain().model_copy(update={"number": "A3/11/2026", "external_id": "g:1"})
+    with pytest.raises(IntegrityError):
+        repo.save(duplicate)
+    assert repo.find_external("g:1").number == "A2/11/2026"
 
 
 @pytest.mark.parametrize(

@@ -77,9 +77,12 @@ class InvoiceRecord(Base):
     ksef_acquired_at: Mapped[datetime | None]
     ksef_upo_path: Mapped[str | None] = mapped_column(String)
     paid_at: Mapped[datetime | None]
+    payment_method: Mapped[str] = mapped_column(String, default="bank_transfer")  # | card
     docx_path: Mapped[str | None] = mapped_column(String)
     xml_path: Mapped[str | None] = mapped_column(String)
     notes: Mapped[str | None] = mapped_column(Text)
+    # Identyfikator w systemie zrodlowym (np. "powiatowka:<uuid>") — klucz idempotencji integracji.
+    external_id: Mapped[str | None] = mapped_column(String, unique=True, index=True)
     corrected_number: Mapped[str | None] = mapped_column(String)
     corrected_ksef_number: Mapped[str | None] = mapped_column(String)
     corrected_issue_date: Mapped[date | None]

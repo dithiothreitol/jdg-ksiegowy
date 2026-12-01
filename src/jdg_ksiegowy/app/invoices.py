@@ -274,10 +274,31 @@ def correct_invoice(
     if not items:
         raise InvalidInputError("Korekta wymaga pozycji różnicowych (--item)")
     issue = issue_date or date.today()
-    lines = [i.to_line() for i in items]
-    decrease = sum((li.net_value for li in lines), Decimal("0")) < 0
-    correction = Invoice(
+    correction = correction_of(
+        original,
+        [i.to_line() for i in items],
         number=InvoiceRepository().next_number(issue.month, issue.year, prefix=CORRECTION_PREFIX),
+        issue=issue,
+        reason=reason,
+    )
+    warnings = []
+    if original.issue_date >= KSEF_MANDATORY_FROM and not original.ksef_number:
+        warnings.append("Faktura korygowana nie ma numeru KSeF — wyślij ją najpierw do KSeF.")
+    if dry_run:
+        return InvoiceView.of(correction, warnings)
+    return InvoiceView.of(store_new(correction), warnings)
+
+
+def correction_of(
+    original: Invoice, lines: list[LineItem], *, number: str, issue: date, reason: str
+) -> Invoice:
+    """Korekta z pozycjami roznicowymi do faktury z rejestru (bez zapisu).
+
+    Okres VAT i przychodu: zmniejszenie — data korekty, zwiekszenie — okres faktury pierwotnej.
+    """
+    decrease = sum((li.net_value for li in lines), Decimal("0")) < 0
+    return Invoice(
+        number=number,
         kind=InvoiceKind.KOR,
         issue_date=issue,
         sale_date=issue if decrease else original.sale_date,
@@ -290,12 +311,6 @@ def correct_invoice(
         corrected_issue_date=original.issue_date,
         correction_reason=reason,
     )
-    warnings = []
-    if original.issue_date >= KSEF_MANDATORY_FROM and not original.ksef_number:
-        warnings.append("Faktura korygowana nie ma numeru KSeF — wyślij ją najpierw do KSeF.")
-    if dry_run:
-        return InvoiceView.of(correction, warnings)
-    return InvoiceView.of(store_new(correction), warnings)
 
 
 # --- odczyt, zaplaty, mail ----------------------------------------------------------------
