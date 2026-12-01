@@ -1,6 +1,6 @@
 # OpenClaw gateway + pakiet jdg-ksiegowy (zaleznosci z uv.lock).
 # Obrazy bazowe przypiete do wersji — aktualizacja swiadomie, przez Dependabot/PR.
-FROM ghcr.io/openclaw/openclaw:2026.11.3
+FROM ghcr.io/openclaw/openclaw:2026.11.13
 
 # Obraz bazowy ma Pythona 3.11; ksef2 wymaga 3.12+, wiec uv instaluje obok 3.15.
 USER root
