@@ -1,7 +1,8 @@
 """Wykaz podatnikow VAT (Biala lista MF) — dane kontrahenta po NIP.
 
-API publiczne, bez klucza: https://wl-api.mf.gov.pl (limit zapytan dziennych). Zwraca nazwe,
-adres, status VAT i rachunki z wykazu — status inny niz "Czynny" to sygnal ostrzegawczy.
+API publiczne, bez klucza: https://wykazpodatnikowvat.mf.gov.pl (limit zapytan dziennych).
+Stary adres wl-api.mf.gov.pl MF wygasilo w grudniu 2026. Zwraca nazwe, adres, status VAT
+i rachunki z wykazu — status inny niz "Czynny" to sygnal ostrzegawczy.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from datetime import date
 
 import httpx
 
-WL_API = "https://wl-api.mf.gov.pl/api/search/nip/{nip}"
+WL_API = "https://wykazpodatnikowvat.mf.gov.pl/api/search/nip/{nip}"
 
 
 @dataclass(frozen=True)

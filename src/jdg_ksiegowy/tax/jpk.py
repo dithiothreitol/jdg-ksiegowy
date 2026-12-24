@@ -315,7 +315,11 @@ def _append_podmiot(root, seller) -> None:
 
 
 def _append_ksef_marker(wiersz, ksef_number: str | None) -> None:
-    """Wybor XSD NrKSeF | OFF | BFK | DI: z numerem KSeF — NrKSeF, bez — BFK."""
+    """Wybor XSD NrKSeF | OFF | BFK | DI: z numerem KSeF — NrKSeF, bez — BFK (poza KSeF).
+
+    OFF (awaria) i DI (offline24, niedostepnosc) wymagaja trybu wystawienia, ktorego rejestr nie
+    zna — faktury sprzedazy, dla ktorych BFK byloby bledem, zatrzymuje `app.jpk.build_v7m`.
+    """
     if ksef_number:
         etree.SubElement(wiersz, _ns("NrKSeF")).text = ksef_number
     else:

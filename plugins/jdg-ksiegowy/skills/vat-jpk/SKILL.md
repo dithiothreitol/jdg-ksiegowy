@@ -23,8 +23,11 @@ Wynik zawiera P_38 (`vat_due`), P_39 (`vat_carry_forward` — nadwyzka z poprzed
 pobierana automatycznie z P_62 poprzedniego okresu), P_48 (`vat_deductible`), P_51 (`vat_to_pay`),
 P_62 (`vat_surplus` — przechodzi na nastepny miesiac) i `xsd_valid`.
 `invoice_count == 0` → ostrzez usera (brak faktur albo zly miesiac).
-Faktury z numerem KSeF dostaja w JPK `NrKSeF`, pozostale `BFK` — przed budowa sprawdz, czy
-faktury z okresu zostaly wyslane do KSeF. Sprzedaz z kodami `np`, `zw`, `0_wdt`, `0_exp`
+Faktury z numerem KSeF dostaja w JPK `NrKSeF`, pozostale `BFK` (wystawione poza KSeF). Budowa
+zatrzymuje sie bledem `CONFLICT`, gdy faktura sprzedazy wystawiona od 2027-01-01 (poza
+konsumencka) albo juz przyjeta przez KSeF nie ma numeru: wyslij ja albo uzupelnij numer
+(`jdg ksef backfill --apply`) i zbuduj ponownie. Nie omijaj tego recznym XML — tryb awaryjny (`OFF`)
+i offline24 (`DI`) nie sa obslugiwane. Pole `warnings` pokaz userowi. Sprzedaz z kodami `np`, `zw`, `0_wdt`, `0_exp`
 trafia do wlasciwych pol (K_11/K_12, K_10, K_21, K_22); GTU z pozycji faktury.
 
 ## Wysylka — nieodwracalna
