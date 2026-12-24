@@ -2,6 +2,22 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/), wersje: [SemVer](https://semver.org/lang/pl/).
 
+## [Unreleased]
+
+### Naprawione
+
+- Biala lista MF: nowy adres API `wykazpodatnikowvat.mf.gov.pl` (MF wygasilo `wl-api.mf.gov.pl`
+  w grudniu 2026). Format zapytania i odpowiedzi bez zmian.
+- `jdg jpk build`: faktura sprzedazy bez numeru KSeF nie dostaje juz po cichu znacznika `BFK`, gdy
+  jest przyjeta przez KSeF i czeka na numer albo zostala wystawiona od 2027-01-01 (poza
+  konsumencka). Budowa zatrzymuje sie bledem `CONFLICT` z lista faktur; znaczniki `OFF` (awaria)
+  i `DI` (offline24, niedostepnosc) wymagaja trybu wystawienia, ktorego rejestr nie zna.
+
+### Dodane
+
+- `jdg jpk build`: pole `warnings` z lista dokumentow oznaczonych `BFK`, ktore trzeba sprawdzic
+  (sprzedaz z 2026 r. bez numeru KSeF, zakupy krajowe od 2027 r. bez numeru).
+
 ## [1.0.2] — 2026-11-13
 
 ### Dodane

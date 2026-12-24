@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import ClassVar, Literal
 
 from lxml import etree
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from jdg_ksiegowy.app.audit import audit
 from jdg_ksiegowy.app.confirm import require_confirmation, sha256_hex, with_change
@@ -27,7 +27,10 @@ from jdg_ksiegowy.app.errors import (
     InvalidInputError,
     NotFoundError,
 )
+from jdg_ksiegowy.app.invoices import KSEF_MANDATORY_FROM
 from jdg_ksiegowy.config import DATA_DIR, settings
+from jdg_ksiegowy.expenses.models import Expense
+from jdg_ksiegowy.invoice.models import Invoice
 from jdg_ksiegowy.mf_gateway.auth import AuthorizationData
 from jdg_ksiegowy.mf_gateway.client import MFGatewayClient, SubmitResult
 from jdg_ksiegowy.registry.repository import (
@@ -49,6 +52,9 @@ from jdg_ksiegowy.tax.vat_period import VatLedger, previous
 Form = Literal["JPK_V7M", "JPK_EWP"]
 JPK_DIR_NAME = "jpk"
 STATUS_WAIT_DEFAULT = 600
+# Koniec zwolnienia z KSeF dla sprzedazy do 10 000 zl miesiecznie: od tego dnia poza KSeF (BFK)
+# zostaja faktury konsumenckie.
+KSEF_NO_EXEMPTION_FROM = date(2027, 1, 1)
 
 
 class JpkBuildResult(BaseModel):
@@ -68,6 +74,7 @@ class JpkBuildResult(BaseModel):
     vat_to_pay: Decimal | None = None  # P_51
     vat_surplus: Decimal | None = None  # P_62
     revenue: Decimal | None = None  # JPK_EWP: suma przychodow
+    warnings: list[str] = Field(default_factory=list)
     xsd_valid: bool
     xsd_errors: list[str]
 
@@ -83,6 +90,68 @@ def _next_correction_path(stem: str) -> tuple[int, Path]:
     return n, _jpk_dir() / f"{stem}_K{n}.xml"
 
 
+def _is_consumer(inv: Invoice) -> bool:
+    b = inv.buyer
+    return b.country_code == "PL" and not b.nip and not b.eu_vat_number
+
+
+def _require_ksef_numbers(invoices: list[Invoice]) -> None:
+    """Zatrzymaj JPK, gdy BFK ("poza KSeF") byloby bledem: MF rozroznia brak numeru wg trybu.
+
+    offline24 i niedostepnosc to DI, awaria to OFF, ale rejestr nie zna trybu wystawienia.
+    """
+    missing = sorted(
+        i.number
+        for i in invoices
+        if not i.ksef_number
+        and (
+            i.ksef_reference  # przyjeta przez KSeF, numer w toku
+            or (i.issue_date >= KSEF_NO_EXEMPTION_FROM and not _is_consumer(i))
+        )
+    )
+    if missing:
+        raise ConflictError(
+            f"Faktury bez numeru KSeF: {', '.join(missing)}. JPK oznaczyłby je jako BFK "
+            "(wystawione poza KSeF), co byłoby błędem.",
+            hint=(
+                "Niewysłaną wyślij (`jdg ksef send`), numer wysłanej uzupełnij (`jdg ksef "
+                "backfill --apply`) i zbuduj JPK ponownie. Faktur z awarii (OFF), offline24 "
+                "i niedostępności KSeF (DI) aplikacja bez numeru nie obsługuje."
+            ),
+            details={"invoices": missing},
+        )
+
+
+def _bfk_warnings(invoices: list[Invoice], expenses: list[Expense]) -> list[str]:
+    """Dokumenty oznaczone BFK, ktorych poprawnosci nie da sie ustalic z rejestru."""
+    sales = sorted(
+        i.number
+        for i in invoices
+        if not i.ksef_number and i.issue_date >= KSEF_MANDATORY_FROM and not _is_consumer(i)
+    )
+    purchases = sorted(
+        e.document_number
+        for e in expenses
+        if not e.ksef_number
+        and e.issue_date >= KSEF_NO_EXEMPTION_FROM
+        and e.seller_country == "PL"
+        and not e.reverse_charge
+        and e.vat_deduction_pct > 0
+    )
+    out = []
+    if sales:
+        out.append(
+            f"Sprzedaż bez numeru KSeF oznaczona BFK: {', '.join(sales)}. To poprawne tylko dla "
+            "faktur wystawionych poza KSeF w ramach zwolnienia obowiązującego do końca 2026 r."
+        )
+    if purchases:
+        out.append(
+            f"Zakupy krajowe bez numeru KSeF oznaczone BFK: {', '.join(purchases)}. Sprawdź numer "
+            "w KSeF (`jdg ksef inbox`); faktura offline24 bez numeru wymaga DI, z awarii OFF."
+        )
+    return out
+
+
 def build_v7m(
     year: int, month: int, *, correction: bool = False, reason: str | None = None
 ) -> JpkBuildResult:
@@ -92,6 +161,7 @@ def build_v7m(
             "Uzasadnienie (P_ORDZU) dotyczy tylko korekty", hint="Dodaj --correction."
         )
     invoices = InvoiceRepository().list(year=year, month=month, by="sale_date")
+    _require_ksef_numbers(invoices)
     expenses = ExpenseRepository().list(year=year, month=month)
     stem = f"JPK_V7M_{year}_{month:02d}"
     number, path = _next_correction_path(stem) if correction else (0, _jpk_dir() / f"{stem}.xml")
@@ -129,6 +199,7 @@ def build_v7m(
         vat_surplus=settlement.nadwyzka,
         xsd_valid=check.valid,
         xsd_errors=check.errors[:10],
+        warnings=_bfk_warnings(invoices, expenses),
     )
 
 

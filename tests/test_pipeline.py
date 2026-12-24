@@ -182,9 +182,9 @@ def test_whitelist_lookup_fills_new_buyer(monkeypatch):
         "accountNumbers": ["1"],
     }
     with respx.mock(assert_all_mocked=True) as router:
-        router.get(url__startswith="https://wl-api.mf.gov.pl/api/search/nip/1132191233").mock(
-            return_value=httpx.Response(200, json={"result": {"subject": subject}})
-        )
+        route = router.get(
+            url__startswith="https://wykazpodatnikowvat.mf.gov.pl/api/search/nip/1132191233"
+        ).mock(return_value=httpx.Response(200, json={"result": {"subject": subject}}))
         view = app.issue_invoice(
             app.IssueInvoiceInput(
                 buyer_nip="1132191233",
@@ -194,6 +194,7 @@ def test_whitelist_lookup_fills_new_buyer(monkeypatch):
             )
         )
     assert view.buyer_name == "ACME SP. Z O.O."
+    assert route.calls.last.request.url.params["date"] == date.today().isoformat()
     assert any("Białej listy" in w for w in view.warnings)
 
 

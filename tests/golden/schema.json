@@ -2910,6 +2910,13 @@
             "default": null,
             "title": "Vat To Pay"
           },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          },
           "xsd_errors": {
             "items": {
               "type": "string"
@@ -3156,6 +3163,13 @@
             ],
             "default": null,
             "title": "Vat To Pay"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
           },
           "xsd_errors": {
             "items": {
