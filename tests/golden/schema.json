@@ -1588,6 +1588,468 @@
     },
     {
       "confirmable": false,
+      "help": "Dodaj różnicę kursową do faktury (zysk +, strata −).",
+      "name": "fx add",
+      "output_schema": {
+        "description": "Różnica kursowa: kwota PLN ze znakiem (+ zysk, − strata) i ślad kursów.",
+        "properties": {
+          "amount_fx": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Amount Fx"
+          },
+          "amount_pln": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Amount Pln"
+          },
+          "booking_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Booking Rate"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "invoice_ksef_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invoice Ksef Number"
+          },
+          "invoice_number": {
+            "title": "Invoice Number",
+            "type": "string"
+          },
+          "payment_date": {
+            "format": "date",
+            "title": "Payment Date",
+            "type": "string"
+          },
+          "ryczalt_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Ryczalt Rate"
+          },
+          "settlement_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Settlement Rate"
+          },
+          "voucher_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voucher Ref"
+          }
+        },
+        "required": [
+          "id",
+          "payment_date",
+          "invoice_number",
+          "invoice_ksef_number",
+          "currency",
+          "amount_fx",
+          "booking_rate",
+          "settlement_rate",
+          "amount_pln",
+          "ryczalt_rate",
+          "voucher_ref"
+        ],
+        "title": "FxDifferenceView",
+        "type": "object"
+      },
+      "params": [
+        {
+          "choices": null,
+          "default": null,
+          "flags": [
+            "--invoice"
+          ],
+          "help": "Numer faktury sprzedaży, do której należy różnica.",
+          "kind": "option",
+          "multiple": false,
+          "name": "invoice",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "choices": null,
+          "default": null,
+          "flags": [
+            "--currency"
+          ],
+          "help": "Waluta obca (ISO 4217, np. EUR).",
+          "kind": "option",
+          "multiple": false,
+          "name": "currency",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "choices": null,
+          "default": null,
+          "flags": [
+            "--amount-fx"
+          ],
+          "help": "Kwota w walucie obcej.",
+          "kind": "option",
+          "multiple": false,
+          "name": "amount_fx",
+          "required": true,
+          "type": "Decimal"
+        },
+        {
+          "choices": null,
+          "default": null,
+          "flags": [
+            "--booking-rate"
+          ],
+          "help": "Kurs faktury (NBP z dnia przychodu).",
+          "kind": "option",
+          "multiple": false,
+          "name": "booking_rate",
+          "required": true,
+          "type": "Decimal"
+        },
+        {
+          "choices": null,
+          "default": null,
+          "flags": [
+            "--payment-date"
+          ],
+          "help": "Data zapłaty — miesiąc ujęcia różnicy.",
+          "kind": "option",
+          "multiple": false,
+          "name": "payment_date",
+          "required": true,
+          "type": "date"
+        },
+        {
+          "choices": null,
+          "default": null,
+          "flags": [
+            "--settlement-rate"
+          ],
+          "help": "Kurs rozliczenia (bank albo NBP z dnia zapłaty).",
+          "kind": "option",
+          "multiple": false,
+          "name": "settlement_rate",
+          "required": false,
+          "type": "Decimal"
+        },
+        {
+          "choices": null,
+          "default": null,
+          "flags": [
+            "--received-pln"
+          ],
+          "help": "Kwota otrzymana w PLN (zamiast kursu rozliczenia).",
+          "kind": "option",
+          "multiple": false,
+          "name": "received_pln",
+          "required": false,
+          "type": "Decimal"
+        },
+        {
+          "choices": null,
+          "default": null,
+          "flags": [
+            "--voucher-ref"
+          ],
+          "help": "Numer dowodu wewnętrznego, np. DW R_KURS/01/11/2026.",
+          "kind": "option",
+          "multiple": false,
+          "name": "voucher_ref",
+          "required": false,
+          "type": "str"
+        },
+        {
+          "choices": null,
+          "default": false,
+          "flags": [
+            "--dry-run",
+            "--no-dry-run"
+          ],
+          "help": "Pokaż wyliczenie bez zapisu.",
+          "kind": "option",
+          "multiple": false,
+          "name": "dry_run",
+          "required": false,
+          "type": "bool"
+        }
+      ],
+      "read_only": false
+    },
+    {
+      "confirmable": false,
+      "help": "Różnice kursowe z podsumowaniem miesięcy (kwoty ze znakiem).",
+      "name": "fx list",
+      "output_schema": {
+        "$defs": {
+          "FxDifferenceView": {
+            "description": "Różnica kursowa: kwota PLN ze znakiem (+ zysk, − strata) i ślad kursów.",
+            "properties": {
+              "amount_fx": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "title": "Amount Fx"
+              },
+              "amount_pln": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "title": "Amount Pln"
+              },
+              "booking_rate": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "title": "Booking Rate"
+              },
+              "currency": {
+                "title": "Currency",
+                "type": "string"
+              },
+              "id": {
+                "title": "Id",
+                "type": "string"
+              },
+              "invoice_ksef_number": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Invoice Ksef Number"
+              },
+              "invoice_number": {
+                "title": "Invoice Number",
+                "type": "string"
+              },
+              "payment_date": {
+                "format": "date",
+                "title": "Payment Date",
+                "type": "string"
+              },
+              "ryczalt_rate": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "title": "Ryczalt Rate"
+              },
+              "settlement_rate": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "title": "Settlement Rate"
+              },
+              "voucher_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Voucher Ref"
+              }
+            },
+            "required": [
+              "id",
+              "payment_date",
+              "invoice_number",
+              "invoice_ksef_number",
+              "currency",
+              "amount_fx",
+              "booking_rate",
+              "settlement_rate",
+              "amount_pln",
+              "ryczalt_rate",
+              "voucher_ref"
+            ],
+            "title": "FxDifferenceView",
+            "type": "object"
+          },
+          "FxMonthTotal": {
+            "description": "Podsumowanie miesiąca ujęcia różnic (miesiąc wg daty zapłaty).",
+            "properties": {
+              "amount_pln": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "title": "Amount Pln"
+              },
+              "count": {
+                "title": "Count",
+                "type": "integer"
+              },
+              "month": {
+                "title": "Month",
+                "type": "string"
+              }
+            },
+            "required": [
+              "month",
+              "count",
+              "amount_pln"
+            ],
+            "title": "FxMonthTotal",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "differences": {
+            "items": {
+              "$ref": "#/$defs/FxDifferenceView"
+            },
+            "title": "Differences",
+            "type": "array"
+          },
+          "months": {
+            "items": {
+              "$ref": "#/$defs/FxMonthTotal"
+            },
+            "title": "Months",
+            "type": "array"
+          },
+          "total_pln": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Total Pln"
+          }
+        },
+        "required": [
+          "count",
+          "total_pln",
+          "months",
+          "differences"
+        ],
+        "title": "FxDifferenceList",
+        "type": "object"
+      },
+      "params": [
+        {
+          "choices": null,
+          "default": null,
+          "flags": [
+            "--year"
+          ],
+          "help": "Rok (wg daty zapłaty).",
+          "kind": "option",
+          "multiple": false,
+          "name": "year",
+          "required": false,
+          "type": "int"
+        },
+        {
+          "choices": null,
+          "default": null,
+          "flags": [
+            "--month"
+          ],
+          "help": null,
+          "kind": "option",
+          "multiple": false,
+          "name": "month",
+          "required": false,
+          "type": "int"
+        }
+      ],
+      "read_only": true
+    },
+    {
+      "confirmable": false,
       "help": "Faktura korygująca: pozycje różnicowe (ujemna cena = zmniejszenie).",
       "name": "invoice correct",
       "output_schema": {
@@ -2779,6 +3241,11 @@
             "title": "Form",
             "type": "string"
           },
+          "fx_count": {
+            "default": 0,
+            "title": "Fx Count",
+            "type": "integer"
+          },
           "invoice_count": {
             "title": "Invoice Count",
             "type": "integer"
@@ -3025,6 +3492,11 @@
             ],
             "title": "Form",
             "type": "string"
+          },
+          "fx_count": {
+            "default": 0,
+            "title": "Fx Count",
+            "type": "integer"
           },
           "invoice_count": {
             "title": "Invoice Count",

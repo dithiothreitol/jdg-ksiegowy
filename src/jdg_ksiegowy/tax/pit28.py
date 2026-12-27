@@ -12,7 +12,11 @@ from datetime import date
 from decimal import Decimal
 
 from jdg_ksiegowy.config import settings
-from jdg_ksiegowy.registry.repository import InvoiceRepository, TaxPaymentRepository
+from jdg_ksiegowy.registry.repository import (
+    FxDifferenceRepository,
+    InvoiceRepository,
+    TaxPaymentRepository,
+)
 from jdg_ksiegowy.tax.deadlines import annual_deadlines
 from jdg_ksiegowy.tax.obligations import deductions_paid, monthly_ryczalt, revenue, ryczalt
 
@@ -47,13 +51,18 @@ class PIT28Report:
 def generate_pit28_report(year: int) -> PIT28Report:
     invoices = InvoiceRepository().list(year=year, by="income")
     payments = [p for p in TaxPaymentRepository().list() if p.paid_at]
+    fx_differences = FxDifferenceRepository().list(year=year)
     seller = settings.seller
     rate = seller.ryczalt_rate
     monthly = []
     for m in range(1, 13):
-        r = monthly_ryczalt(invoices, payments, year, m, rate)
+        r = monthly_ryczalt(invoices, payments, year, m, rate, fx_differences=fx_differences)
         monthly.append(MonthlyBreakdown(m, year, r.revenue, r.deductions, r.tax))
-    annual = ryczalt(revenue(invoices, year), deductions_paid(payments, year, None), rate)
+    annual = ryczalt(
+        revenue(invoices, year, fx_differences=fx_differences),
+        deductions_paid(payments, year, None),
+        rate,
+    )
     advances = sum((p.amount for p in payments if p.type == "ryczalt" and p.year == year), ZERO)
     return PIT28Report(
         year=year,

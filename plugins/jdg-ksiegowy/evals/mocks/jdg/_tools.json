@@ -533,6 +533,163 @@
       }
     },
     {
+      "name": "fx_add",
+      "title": "jdg fx add",
+      "description": "Dodaj różnicę kursową do faktury (zysk +, strata −).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "invoice": {
+            "description": "Numer faktury sprzedaży, do której należy różnica.",
+            "title": "Invoice",
+            "type": "string"
+          },
+          "currency": {
+            "description": "Waluta obca (ISO 4217, np. EUR).",
+            "title": "Currency",
+            "type": "string"
+          },
+          "amount_fx": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "Kwota w walucie obcej.",
+            "title": "Amount Fx"
+          },
+          "booking_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "Kurs faktury (NBP z dnia przychodu).",
+            "title": "Booking Rate"
+          },
+          "payment_date": {
+            "description": "Data zapłaty — miesiąc ujęcia różnicy.",
+            "format": "date",
+            "title": "Payment Date",
+            "type": "string"
+          },
+          "settlement_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Kurs rozliczenia (bank albo NBP z dnia zapłaty).",
+            "title": "Settlement Rate"
+          },
+          "received_pln": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Kwota otrzymana w PLN (zamiast kursu rozliczenia).",
+            "title": "Received Pln"
+          },
+          "voucher_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Numer dowodu wewnętrznego, np. DW R_KURS/01/11/2026.",
+            "title": "Voucher Ref"
+          },
+          "dry_run": {
+            "default": false,
+            "description": "Pokaż wyliczenie bez zapisu.",
+            "title": "Dry Run",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "invoice",
+          "currency",
+          "amount_fx",
+          "booking_rate",
+          "payment_date"
+        ],
+        "title": "fx_add",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      }
+    },
+    {
+      "name": "fx_list",
+      "title": "jdg fx list",
+      "description": "Różnice kursowe z podsumowaniem miesięcy (kwoty ze znakiem).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Rok (wg daty zapłaty).",
+            "title": "Year"
+          },
+          "month": {
+            "anyOf": [
+              {
+                "maximum": 12,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Month"
+          }
+        },
+        "title": "fx_list",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "idempotentHint": true
+      }
+    },
+    {
       "name": "invoice_correct",
       "title": "jdg invoice correct",
       "description": "Faktura korygująca: pozycje różnicowe (ujemna cena = zmniejszenie).",

@@ -34,6 +34,7 @@ from jdg_ksiegowy.registry.repository import (
     ExpenseRepository,
     Filing,
     FilingRepository,
+    FxDifferenceRepository,
     InvoiceRepository,
 )
 from jdg_ksiegowy.tax.ewp import save_jpk_ewp
@@ -67,7 +68,8 @@ class JpkBuildResult(BaseModel):
     vat_deductible: Decimal | None = None  # P_48
     vat_to_pay: Decimal | None = None  # P_51
     vat_surplus: Decimal | None = None  # P_62
-    revenue: Decimal | None = None  # JPK_EWP: suma przychodow
+    revenue: Decimal | None = None  # JPK_EWP: suma przychodow (faktury + roznice kursowe)
+    fx_count: int = 0  # JPK_EWP: liczba wierszy roznic kursowych
     xsd_valid: bool
     xsd_errors: list[str]
 
@@ -148,12 +150,22 @@ def build_ewp(
 ) -> JpkBuildResult:
     """Wygeneruj roczna ewidencje przychodow JPK_EWP (rok wg daty uzyskania przychodu)."""
     invoices = InvoiceRepository().list(year=year, by="income")
+    fx_differences = FxDifferenceRepository().list(year=year)
     stem = f"JPK_EWP_{year}"
     number, path = _next_correction_path(stem) if correction else (0, _jpk_dir() / f"{stem}.xml")
     with _domain_errors():
-        save_jpk_ewp(invoices, year, path, ryczalt_rate=ryczalt_rate, correction=number)
+        save_jpk_ewp(
+            invoices,
+            year,
+            path,
+            ryczalt_rate=ryczalt_rate,
+            correction=number,
+            fx_differences=fx_differences,
+        )
     check = validate_jpk(path.read_bytes())
-    revenue = sum((i.total_net for i in invoices), Decimal("0"))
+    revenue = sum((i.total_net for i in invoices), Decimal("0")) + sum(
+        (d.amount_pln for d in fx_differences), Decimal("0")
+    )
     return JpkBuildResult(
         form="JPK_EWP",
         year=year,
@@ -166,6 +178,7 @@ def build_ewp(
         sales_net=revenue,
         sales_vat=sum((i.total_vat for i in invoices), Decimal("0")),
         revenue=revenue,
+        fx_count=len(fx_differences),
         xsd_valid=check.valid,
         xsd_errors=check.errors[:10],
     )

@@ -7,8 +7,13 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from jdg_ksiegowy.expenses.models import Expense, ExpenseCategory
+from jdg_ksiegowy.fx.models import FxDifference, amount_from_rates
 from jdg_ksiegowy.invoice.models import Buyer, Invoice, InvoiceStatus, LineItem
-from jdg_ksiegowy.registry.repository import ExpenseRepository, InvoiceRepository
+from jdg_ksiegowy.registry.repository import (
+    ExpenseRepository,
+    FxDifferenceRepository,
+    InvoiceRepository,
+)
 
 
 @dataclass
@@ -108,6 +113,33 @@ def save_expense(row: ExpenseRow) -> Expense:
     exp = row.to_domain()
     ExpenseRepository().save(exp)
     return exp
+
+
+def save_fx(
+    invoice_number: str,
+    *,
+    amount_fx: Decimal,
+    booking_rate: Decimal,
+    settlement_rate: Decimal,
+    payment_date: date,
+    currency: str = "EUR",
+    ryczalt_rate: Decimal = Decimal("12"),
+    voucher_ref: str | None = None,
+) -> FxDifference:
+    """Różnica kursowa wyliczona z kursów i zapisana w rejestrze."""
+    difference = FxDifference(
+        invoice_number=invoice_number,
+        currency=currency,
+        amount_fx=amount_fx,
+        booking_rate=booking_rate,
+        settlement_rate=settlement_rate,
+        amount_pln=amount_from_rates(amount_fx, booking_rate, settlement_rate),
+        payment_date=payment_date,
+        ryczalt_rate=ryczalt_rate,
+        voucher_ref=voucher_ref,
+    )
+    FxDifferenceRepository().save(difference)
+    return difference
 
 
 def seed_parity_dataset() -> None:

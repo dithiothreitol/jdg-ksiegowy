@@ -2,6 +2,29 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/), wersje: [SemVer](https://semver.org/lang/pl/).
 
+## [1.1.0] — 2026-12-27
+
+### Dodane
+
+- **Roznice kursowe od sprzedazy** (`jdg fx add`, `jdg fx list`): kwota ze znakiem
+  (+ zysk, - strata) do faktury sprzedazy, z kursem faktury (NBP z dnia przychodu) i kursem
+  rozliczenia (bank albo NBP z dnia zaplaty) — albo kwota otrzymana w PLN, z ktorej kurs
+  rozliczenia jest wyliczany. Walidacja: kwota musi wynikac z kursow (z dokladnoscia do grosza).
+  Roznica wchodzi do przychodu w miesiacu daty zaplaty (art. 6 ust. 1c ustawy o ryczalcie):
+  PIT-28, prog zdrowotnej ZUS, dashboard i JPK_EWP (osobne wiersze: K_8 ze znakiem,
+  K_9 = stawka ryczaltu sprzedazy, K_2 = K_3 = data zaplaty). JPK_V7M bez zmian.
+- Migracja `0004`: tabela `fx_differences` (kwota w walucie, oba kursy, kwota PLN, data
+  zaplaty, stawka ryczaltu, numer dowodu, migawka numeru KSeF faktury).
+- `jdg jpk build-ewp`: pole `fx_count` w wyniku — liczba wierszy roznic kursowych.
+- Polityka ujemnej podstawy: strata z roznic moze zepchnac podstawe miesiaca ponizej zera —
+  zaliczka miesieczna jest wtedy 0, a PIT-28 rozlicza saldo roku (polityka narzedzia,
+  nie stanowisko prawne).
+
+### Zmienione
+
+- `revenue()` w `tax/obligations.py` przyjmuje opcjonalna liste roznic kursowych
+  (`fx_differences`, domyslnie pusta — bez roznic wyniki sa identyczne jak dotad).
+
 ## [1.0.2] — 2026-11-13
 
 ### Dodane

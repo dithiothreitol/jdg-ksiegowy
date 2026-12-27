@@ -118,6 +118,25 @@ class InvoiceItemRecord(Base):
     invoice: Mapped[InvoiceRecord] = relationship(back_populates="items")
 
 
+class FxDifferenceRecord(Base):
+    """Roznica kursowa do faktury sprzedazy (kwota ze znakiem: + zysk, - strata)."""
+
+    __tablename__ = "fx_differences"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    invoice_number: Mapped[str] = mapped_column(ForeignKey("invoices.number"), index=True)
+    invoice_ksef_number: Mapped[str | None] = mapped_column(String)
+    currency: Mapped[str] = mapped_column(String)
+    amount_fx: Mapped[Decimal] = mapped_column(DecimalText)
+    booking_rate: Mapped[Decimal] = mapped_column(DecimalText)
+    settlement_rate: Mapped[Decimal] = mapped_column(DecimalText)
+    amount_pln: Mapped[Decimal] = mapped_column(Money)
+    payment_date: Mapped[date] = mapped_column(index=True)
+    ryczalt_rate: Mapped[Decimal] = mapped_column(Percent)
+    voucher_ref: Mapped[str | None] = mapped_column(String)
+    created_at: Mapped[datetime | None] = mapped_column(default=datetime.now)
+
+
 class ContractRecord(Base):
     """Kontrakt cykliczny."""
 
