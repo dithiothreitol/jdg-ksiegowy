@@ -8,11 +8,16 @@ Struktura wiersza EWP(4): K_1 (lp), K_2 (data wpisu), K_3 (data przychodu),
 K_4 (nr dowodu), K_5 (NrKSeF), K_6 (kod kraju), K_7 (NIP kontrahenta),
 K_8 (kwota), K_9 (stawka), K_10 (uwagi).
 
+Roznice kursowe od sprzedazy to osobne wiersze ewidencji: K_8 ze znakiem (+ zysk,
+- strata), K_9 = stawka ryczaltu sprzedazy, K_2 = K_3 = data zaplaty (miesiac ujecia
+roznicy), K_4 = numer dowodu (voucher) albo numer faktury.
+
 Zrodlo: https://www.gov.pl/attachment/67b55c59-e05c-42f0-be4c-28afcca460b6
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -20,6 +25,7 @@ from pathlib import Path
 from lxml import etree
 
 from jdg_ksiegowy.config import settings
+from jdg_ksiegowy.fx.models import FxDifference
 from jdg_ksiegowy.invoice.models import Invoice
 from jdg_ksiegowy.tax.income import income_date
 from jdg_ksiegowy.tax.jpk import SellerDataMissingError
@@ -34,6 +40,9 @@ NSMAP = {"tns": TNS, "etd": ETD, "xsi": XSI}
 RYCZALT_STAWKI: frozenset[Decimal] = frozenset(
     Decimal(v) for v in ("17", "15", "14", "12.5", "12", "10", "8.5", "5.5", "3")
 )
+
+# TZnakowyJPK: maksymalnie 256 znakow (K_10 uwagi)
+_NOTE_MAX = 256
 
 
 def _ns(tag: str) -> str:
@@ -54,11 +63,58 @@ def _stawka_str(rate: Decimal) -> str:
     return s.rstrip("0").rstrip(".") if "." in s else s
 
 
+def _check_stawka(rate: Decimal, opis: str) -> None:
+    if rate not in RYCZALT_STAWKI:
+        raise ValueError(
+            f"Stawka ryczałtu {rate}% ({opis}) nie jest w słowniku MF "
+            f"(dozwolone: {sorted(RYCZALT_STAWKI)})"
+        )
+
+
+def _row_invoice(parent: etree._Element, lp: int, inv: Invoice, rate_str: str) -> None:
+    wiersz = etree.SubElement(parent, _ns("EWPWiersz"))
+    etree.SubElement(wiersz, _ns("K_1")).text = str(lp)
+    etree.SubElement(wiersz, _ns("K_2")).text = inv.issue_date.isoformat()
+    # K_3 = data uzyskania przychodu (art. 14 ust. 1c) — ta sama regula co PIT-28.
+    etree.SubElement(wiersz, _ns("K_3")).text = income_date(inv).isoformat()
+    etree.SubElement(wiersz, _ns("K_4")).text = inv.number
+    if inv.ksef_number:
+        etree.SubElement(wiersz, _ns("K_5")).text = inv.ksef_number
+    etree.SubElement(wiersz, _ns("K_6")).text = inv.buyer.country_code
+    etree.SubElement(wiersz, _ns("K_7")).text = inv.buyer.nip
+    etree.SubElement(wiersz, _ns("K_8")).text = f"{inv.total_net:.2f}"
+    etree.SubElement(wiersz, _ns("K_9")).text = rate_str
+
+
+def _row_fx(
+    parent: etree._Element, lp: int, difference: FxDifference, invoice: Invoice | None
+) -> None:
+    wiersz = etree.SubElement(parent, _ns("EWPWiersz"))
+    etree.SubElement(wiersz, _ns("K_1")).text = str(lp)
+    # Roznica kursowa powstaje z chwila zaplaty: data wpisu = data przychodu.
+    etree.SubElement(wiersz, _ns("K_2")).text = difference.payment_date.isoformat()
+    etree.SubElement(wiersz, _ns("K_3")).text = difference.payment_date.isoformat()
+    etree.SubElement(wiersz, _ns("K_4")).text = difference.voucher_ref or difference.invoice_number
+    ksef = difference.invoice_ksef_number or (invoice.ksef_number if invoice else None)
+    if ksef:
+        etree.SubElement(wiersz, _ns("K_5")).text = ksef
+    if invoice is not None:
+        etree.SubElement(wiersz, _ns("K_6")).text = invoice.buyer.country_code
+        nip = invoice.buyer.nip or invoice.buyer.eu_vat_number
+        if nip:
+            etree.SubElement(wiersz, _ns("K_7")).text = nip
+    etree.SubElement(wiersz, _ns("K_8")).text = f"{difference.amount_pln:.2f}"
+    etree.SubElement(wiersz, _ns("K_9")).text = _stawka_str(difference.ryczalt_rate)
+    note = f"Różnice kursowe — faktura {difference.invoice_number} ({difference.currency})"
+    etree.SubElement(wiersz, _ns("K_10")).text = note[:_NOTE_MAX]
+
+
 def generate_jpk_ewp(
     invoices: list[Invoice],
     year: int,
     ryczalt_rate: Decimal | None = None,
     correction: int = 0,
+    fx_differences: Iterable[FxDifference] = (),
 ) -> str:
     """Wygeneruj JPK_EWP(4) XML za rok podatkowy.
 
@@ -67,13 +123,14 @@ def generate_jpk_ewp(
         year: rok podatkowy
         ryczalt_rate: stawka ryczaltu (domyslnie z settings.seller.ryczalt_rate)
         correction: 0 = pierwotny, 1+ = korekta
+        fx_differences: roznice kursowe od sprzedazy za rok (wg daty zaplaty)
     """
     seller = settings.seller
     rate = ryczalt_rate if ryczalt_rate is not None else seller.ryczalt_rate
-    if rate not in RYCZALT_STAWKI:
-        raise ValueError(
-            f"Stawka ryczałtu {rate}% nie jest w słowniku MF (dozwolone: {sorted(RYCZALT_STAWKI)})"
-        )
+    _check_stawka(rate, "stawka ryczałtu")
+    fx_list = list(fx_differences)
+    for difference in fx_list:
+        _check_stawka(difference.ryczalt_rate, f"różnica kursowa do {difference.invoice_number}")
     if not seller.first_name or not seller.last_name:
         raise SellerDataMissingError("SELLER_FIRST_NAME i SELLER_LAST_NAME wymagane dla JPK_EWP")
     if not seller.tax_office_code:
@@ -110,29 +167,25 @@ def generate_jpk_ewp(
     # Kasowy_PIT ma minOccurs=0 i enum=[1] (znacznik "tak"). Domyslnie pomijamy
     # (= podatnik nie rozlicza metoda kasowa)
 
-    # --- EWPWiersze (per faktura) ---
-    sorted_inv = sorted(invoices, key=income_date)
+    # --- EWPWiersze: faktury + roznice kursowe, wg daty uzyskania przychodu ---
+    by_number = {inv.number: inv for inv in invoices}
+    rows: list[tuple[date, Invoice | FxDifference]] = [(income_date(inv), inv) for inv in invoices]
+    rows += [(d.payment_date, d) for d in fx_list]
+    rows.sort(key=lambda r: r[0])  # stabilny: przy rownej dacie faktura przed roznica
+
     total_revenue = Decimal("0")
     rate_str = _stawka_str(rate)
-
-    for lp, inv in enumerate(sorted_inv, start=1):
-        wiersz = etree.SubElement(root, _ns("EWPWiersz"))
-        etree.SubElement(wiersz, _ns("K_1")).text = str(lp)
-        etree.SubElement(wiersz, _ns("K_2")).text = inv.issue_date.isoformat()
-        # K_3 = data uzyskania przychodu (art. 14 ust. 1c) — ta sama regula co PIT-28.
-        etree.SubElement(wiersz, _ns("K_3")).text = income_date(inv).isoformat()
-        etree.SubElement(wiersz, _ns("K_4")).text = inv.number
-        if inv.ksef_number:
-            etree.SubElement(wiersz, _ns("K_5")).text = inv.ksef_number
-        etree.SubElement(wiersz, _ns("K_6")).text = inv.buyer.country_code
-        etree.SubElement(wiersz, _ns("K_7")).text = inv.buyer.nip
-        etree.SubElement(wiersz, _ns("K_8")).text = f"{inv.total_net:.2f}"
-        etree.SubElement(wiersz, _ns("K_9")).text = rate_str
-        total_revenue += inv.total_net
+    for lp, (_, row) in enumerate(rows, start=1):
+        if isinstance(row, Invoice):
+            _row_invoice(root, lp, row, rate_str)
+            total_revenue += row.total_net
+        else:
+            _row_fx(root, lp, row, by_number.get(row.invoice_number))
+            total_revenue += row.amount_pln
 
     # --- EWPCtrl ---
     ctrl = etree.SubElement(root, _ns("EWPCtrl"))
-    etree.SubElement(ctrl, _ns("LiczbaWierszy")).text = str(len(sorted_inv))
+    etree.SubElement(ctrl, _ns("LiczbaWierszy")).text = str(len(rows))
     etree.SubElement(ctrl, _ns("SumaPrzychodow")).text = f"{total_revenue:.2f}"
 
     return etree.tostring(
@@ -149,9 +202,10 @@ def save_jpk_ewp(
     output_path: Path,
     ryczalt_rate: Decimal | None = None,
     correction: int = 0,
+    fx_differences: Iterable[FxDifference] = (),
 ) -> Path:
     """Wygeneruj i zapisz JPK_EWP(4) do pliku."""
-    xml = generate_jpk_ewp(invoices, year, ryczalt_rate, correction)
+    xml = generate_jpk_ewp(invoices, year, ryczalt_rate, correction, fx_differences)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(xml, encoding="utf-8")
     return output_path

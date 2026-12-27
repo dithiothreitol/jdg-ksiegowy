@@ -1,8 +1,15 @@
 """Zobowiazania miesieczne ryczaltowca: ryczalt, skladki ZUS — czysta logika, bez bazy.
 
-- Przychod miesiaca wg daty uzyskania przychodu (art. 14 ust. 1c ustawy o PIT).
+- Przychod miesiaca wg daty uzyskania przychodu (art. 14 ust. 1c ustawy o PIT),
+  powiekszony o roznice kursowe od sprzedazy wg daty zaplaty (art. 6 ust. 1c ustawy
+  o ryczalcie -> art. 24c ustawy o PIT odpowiednio): dodatnie zwiekszaja przychod,
+  ujemne zmniejszaja przychod roku, w ktorym powstaly.
 - Ryczalt: (przychod - zaplacone w miesiacu skladki spoleczne - 50% zaplaconej zdrowotnej)
   x stawka; podstawa i podatek zaokraglane do pelnych zlotych (art. 63 Ordynacji).
+  Podstawa miesiaca nie spada ponizej zera (polityka narzedzia: strata z roznic kursowych
+  moze zepchnac przychod miesiaca ponizej zera — zaliczka wtedy 0, a PIT-28 rozlicza saldo
+  roku; ustawa liczy rok podatkowy, a przenoszenie straty na kolejny miesiac w roku jest
+  nieuregulowane).
 - Zdrowotna: prog wg przychodu narastajaco od poczatku roku pomniejszonego o zaplacone
   skladki spoleczne; od miesiaca przekroczenia progu obowiazuje wyzsza skladka.
 """
@@ -14,6 +21,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
+from jdg_ksiegowy.fx.models import FxDifference
 from jdg_ksiegowy.invoice.models import Invoice
 from jdg_ksiegowy.registry.repository import TaxPayment
 from jdg_ksiegowy.tax.income import income_date
@@ -29,9 +37,19 @@ ZERO = Decimal("0")
 HEALTH_DEDUCTIBLE_SHARE = Decimal("0.5")
 
 
-def revenue(invoices: Iterable[Invoice], year: int, month: int | None = None) -> Decimal:
-    """Przychod netto z faktur (z korektami) w roku lub miesiacu uzyskania przychodu."""
-    return sum(
+def revenue(
+    invoices: Iterable[Invoice],
+    year: int,
+    month: int | None = None,
+    *,
+    fx_differences: Iterable[FxDifference] = (),
+) -> Decimal:
+    """Przychod netto z faktur (z korektami) plus roznice kursowe w okresie uzyskania przychodu.
+
+    Faktury wchodza wg daty uzyskania przychodu (`income_date`), roznice kursowe wg daty
+    zaplaty (`payment_date`) i ze znakiem: dodatnie zwiekszaja przychod, ujemne zmniejszaja.
+    """
+    invoices_revenue = sum(
         (
             i.total_net
             for i in invoices
@@ -39,6 +57,15 @@ def revenue(invoices: Iterable[Invoice], year: int, month: int | None = None) ->
         ),
         ZERO,
     )
+    fx_revenue = sum(
+        (
+            f.amount_pln
+            for f in fx_differences
+            if f.payment_date.year == year and (month is None or f.payment_date.month == month)
+        ),
+        ZERO,
+    )
+    return invoices_revenue + fx_revenue
 
 
 def paid_in(
@@ -91,8 +118,14 @@ def monthly_ryczalt(
     year: int,
     month: int,
     rate: Decimal,
+    *,
+    fx_differences: Iterable[FxDifference] = (),
 ) -> Ryczalt:
-    return ryczalt(revenue(invoices, year, month), deductions_paid(payments, year, month), rate)
+    return ryczalt(
+        revenue(invoices, year, month, fx_differences=fx_differences),
+        deductions_paid(payments, year, month),
+        rate,
+    )
 
 
 @dataclass(frozen=True)
@@ -118,9 +151,14 @@ def monthly_contributions(
     *,
     social_mode: ZUSSocialMode,
     voluntary_sickness: bool,
+    fx_differences: Iterable[FxDifference] = (),
 ) -> Contributions:
     invoices, payments = list(invoices), list(payments)
-    ytd = sum((revenue(invoices, year, m) for m in range(1, month + 1)), ZERO)
+    fx_differences = list(fx_differences)
+    ytd = sum(
+        (revenue(invoices, year, m, fx_differences=fx_differences) for m in range(1, month + 1)),
+        ZERO,
+    )
     social_paid = sum((paid_in(payments, "zus_social", year, m) for m in range(1, month + 1)), ZERO)
     basis = max(ytd - social_paid, ZERO)
     tier = get_zus_tier(basis, year=year)

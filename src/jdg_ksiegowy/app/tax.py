@@ -12,6 +12,7 @@ from jdg_ksiegowy.app.audit import audit
 from jdg_ksiegowy.app.errors import ConfigMissingError, InvalidInputError
 from jdg_ksiegowy.config import settings
 from jdg_ksiegowy.registry.repository import (
+    FxDifferenceRepository,
     InvoiceRepository,
     TaxPayment,
     TaxPaymentRepository,
@@ -188,6 +189,7 @@ def zus(month: int, year: int) -> ZusView:
             month,
             social_mode=social_mode_on(date(year, month, 1)),
             voluntary_sickness=settings.seller.zus_voluntary_sickness,
+            fx_differences=FxDifferenceRepository().list(year=year),
         )
     except MissingTaxParamsError as e:
         raise _params_error(e) from e

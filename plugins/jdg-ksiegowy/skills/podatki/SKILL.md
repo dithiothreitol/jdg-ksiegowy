@@ -1,6 +1,6 @@
 ---
 name: podatki
-description: Podatki i terminy JDG na ryczalcie — co i kiedy zaplacic (ryczalt, ZUS, VAT), skladki ZUS za miesiac (zdrowotna wg przychodu narastajaco), rejestr wplat, mikrorachunek podatkowy, kalkulator od kwoty netto, rozliczenie roczne PIT-28, dashboard zaleglosci. Uzyj gdy user pyta "ile podatku", "ile ZUS", "ile zdrowotnej", "co mam do zaplacenia", "jakie mam terminy", "na jakie konto", "mikrorachunek", "zaplacilem ryczalt/ZUS/VAT", "status rozliczen", "co mi zaleglo", "PIT-28", "podsumowanie roku", "DRA".
+description: Podatki i terminy JDG na ryczalcie — co i kiedy zaplacic (ryczalt, ZUS, VAT), skladki ZUS za miesiac (zdrowotna wg przychodu narastajaco), rejestr wplat, mikrorachunek podatkowy, kalkulator od kwoty netto, rozliczenie roczne PIT-28, roznice kursowe (kursowe) do faktur, dashboard zaleglosci. Uzyj gdy user pyta "ile podatku", "ile ZUS", "ile zdrowotnej", "co mam do zaplacenia", "jakie mam terminy", "na jakie konto", "mikrorachunek", "zaplacilem ryczalt/ZUS/VAT", "status rozliczen", "co mi zaleglo", "PIT-28", "podsumowanie roku", "roznice kursowe", "kursowe", "DRA".
 ---
 
 # Podatki i terminy
@@ -58,6 +58,28 @@ Ryczalt zaokraglany do pelnych zlotych (art. 63 Ordynacji podatkowej).
   wplacone (`advances_paid` z `jdg tax pay`) i `to_pay` do doplaty, termin. Kwoty pomocnicze —
   przed zlozeniem PIT-28 user porownuje je z wyciagiem.
 - `jdg jpk build-ewp --year 2026` — ewidencja do PIT-28 (skill vat-jpk).
+
+## Roznice kursowe od sprzedazy
+
+```bash
+jdg fx add --invoice A1/11/2026 --currency EUR --amount-fx 3535.51 \
+  --booking-rate 4.4559 --settlement-rate 4.4673 --payment-date 2026-11-28 \
+  --voucher-ref "DW R_KURS/01/11/2026"
+jdg fx add --invoice A1/11/2026 --currency EUR --amount-fx 3535.51 \
+  --booking-rate 4.4559 --received-pln 15794.18 --payment-date 2026-11-28
+jdg fx list --year 2026
+```
+
+Roznica kursowa do faktury sprzedazy (art. 6 ust. 1c ustawy o ryczalcie): dodatnia
+zwieksza przychod, ujemna zmniejsza — kwota `amount_pln` ze znakiem, w kolumnie stawki
+ryczaltu sprzedazy, w miesiacu daty zaplaty (`payment_date`). Podaj kurs rozliczenia
+(`--settlement-rate`, bank albo NBP z dnia zaplaty) albo kwote otrzymana w PLN
+(`--received-pln`) — dokladnie jedno; brakujacy kurs narzedzie wylicza. Kurs faktury
+(`--booking-rate`) to kurs NBP z dnia przychodu. Wymagana faktura sprzedazy (`--invoice`).
+`jdg fx list` grupuje po miesiacach i pokazuje sumy ze znakiem. Roznice wchodza do
+PIT-28, ZUS i JPK_EWP; JPK_V7M sie nie zmienia (roznic nie ma w VAT).
+Roznica moze zepchnac podstawe miesiaca ponizej zera — zaliczka miesieczna jest wtedy 0,
+saldo roku rozlicza PIT-28.
 
 ## Zastrzezenie
 

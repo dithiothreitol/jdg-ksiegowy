@@ -26,6 +26,10 @@ P_62 (`vat_surplus` — przechodzi na nastepny miesiac) i `xsd_valid`.
 Faktury z numerem KSeF dostaja w JPK `NrKSeF`, pozostale `BFK` — przed budowa sprawdz, czy
 faktury z okresu zostaly wyslane do KSeF. Sprzedaz z kodami `np`, `zw`, `0_wdt`, `0_exp`
 trafia do wlasciwych pol (K_11/K_12, K_10, K_21, K_22); GTU z pozycji faktury.
+JPK_EWP obejmuje tez wiersze roznic kursowych dodanych w `jdg fx add` (`jdg fx list`):
+K_8 ze znakiem (+ zysk, - strata), K_9 = stawka ryczaltu sprzedazy, K_2 = K_3 = data
+zaplaty; liczba takich wierszy to `fx_count` w wyniku. JPK_V7M roznic nie zawiera —
+roznic kursowych nie ma w VAT.
 
 ## Wysylka — nieodwracalna
 

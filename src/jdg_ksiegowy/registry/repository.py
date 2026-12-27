@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from jdg_ksiegowy.expenses.models import Expense, ExpenseCategory
+from jdg_ksiegowy.fx.models import FxDifference
 from jdg_ksiegowy.invoice.models import (
     Buyer,
     Contract,
@@ -30,6 +31,7 @@ from jdg_ksiegowy.registry.db import (
     ContractRecord,
     ExpenseRecord,
     FilingRecord,
+    FxDifferenceRecord,
     InvoiceItemRecord,
     InvoiceRecord,
     TaxPaymentRecord,
@@ -367,6 +369,70 @@ class BuyerRepository:
             ),
             default_description=r.default_description,
         )
+
+
+# --- Roznice kursowe -------------------------------------------------------------
+
+
+def _fx_to_domain(r: FxDifferenceRecord) -> FxDifference:
+    return FxDifference(
+        id=r.id,
+        invoice_number=r.invoice_number,
+        invoice_ksef_number=r.invoice_ksef_number,
+        currency=r.currency,
+        amount_fx=r.amount_fx,
+        booking_rate=r.booking_rate,
+        settlement_rate=r.settlement_rate,
+        amount_pln=r.amount_pln,
+        payment_date=r.payment_date,
+        ryczalt_rate=r.ryczalt_rate,
+        voucher_ref=r.voucher_ref,
+        created_at=r.created_at or datetime.now(),
+    )
+
+
+class FxDifferenceRepository:
+    """Roznice kursowe do faktur sprzedazy (miesiac ujecia wg daty zaplaty)."""
+
+    def __init__(self, session_factory: SessionFactory = get_session):
+        init_db()
+        self._session = session_factory
+
+    def save(self, difference: FxDifference) -> None:
+        with self._session() as s:
+            r = s.get(FxDifferenceRecord, difference.id) or FxDifferenceRecord(id=difference.id)
+            r.invoice_number = difference.invoice_number
+            r.invoice_ksef_number = difference.invoice_ksef_number
+            r.currency = difference.currency
+            r.amount_fx = difference.amount_fx
+            r.booking_rate = difference.booking_rate
+            r.settlement_rate = difference.settlement_rate
+            r.amount_pln = difference.amount_pln
+            r.payment_date = difference.payment_date
+            r.ryczalt_rate = difference.ryczalt_rate
+            r.voucher_ref = difference.voucher_ref
+            r.created_at = difference.created_at
+            s.add(r)
+            s.commit()
+
+    def list(self, *, year: int | None = None, month: int | None = None) -> list[FxDifference]:
+        """Roznice z okresu wg daty zaplaty, chronologicznie."""
+        with self._session() as s:
+            q = select(FxDifferenceRecord)
+            if year is not None:
+                start, end = (
+                    _month_range(year, month) if month else (date(year, 1, 1), date(year + 1, 1, 1))
+                )
+                q = q.where(
+                    FxDifferenceRecord.payment_date >= start,
+                    FxDifferenceRecord.payment_date < end,
+                )
+            q = q.order_by(
+                FxDifferenceRecord.payment_date,
+                FxDifferenceRecord.created_at,
+                FxDifferenceRecord.id,
+            )
+            return [_fx_to_domain(r) for r in s.scalars(q)]
 
 
 # --- Koszty --------------------------------------------------------------------

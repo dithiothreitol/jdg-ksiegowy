@@ -15,7 +15,11 @@ from jdg_ksiegowy.config import settings
 from jdg_ksiegowy.expenses.models import Expense
 from jdg_ksiegowy.invoice.models import Invoice
 from jdg_ksiegowy.registry.payments import overdue, unpaid
-from jdg_ksiegowy.registry.repository import TaxPayment, TaxPaymentRepository
+from jdg_ksiegowy.registry.repository import (
+    FxDifferenceRepository,
+    TaxPayment,
+    TaxPaymentRepository,
+)
 from jdg_ksiegowy.tax.deadlines import monthly_deadlines
 from jdg_ksiegowy.tax.obligations import monthly_contributions, monthly_ryczalt, social_mode_on
 from jdg_ksiegowy.tax.vat_period import VatLedger, previous
@@ -67,6 +71,7 @@ class Dashboard:
         payments = TaxPaymentRepository().list()
         year, month = self.today.year, self.today.month
         prev_year, prev_month = previous((year, month))
+        fx_differences = FxDifferenceRepository().list(year=prev_year)
 
         snap = DashboardSnapshot(today=self.today)
         snap.unpaid_invoices = unpaid(invoices, self.today)
@@ -77,7 +82,12 @@ class Dashboard:
         snap.month_expenses_net, snap.month_expenses_vat = _deductible(expenses, year, month)
 
         snap.estimated_ryczalt = monthly_ryczalt(
-            invoices, payments, prev_year, prev_month, settings.seller.ryczalt_rate
+            invoices,
+            payments,
+            prev_year,
+            prev_month,
+            settings.seller.ryczalt_rate,
+            fx_differences=fx_differences,
         ).tax
         try:
             snap.estimated_zus = monthly_contributions(
@@ -87,6 +97,7 @@ class Dashboard:
                 prev_month,
                 social_mode=social_mode_on(date(prev_year, prev_month, 1)),
                 voluntary_sickness=settings.seller.zus_voluntary_sickness,
+                fx_differences=fx_differences,
             ).total
         except MissingTaxParamsError as e:
             snap.estimated_zus = None

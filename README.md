@@ -91,6 +91,7 @@ Honest state per feature &mdash; see [Status](#status) below for the full pictur
 - **ZUS contributions** &mdash; `jdg tax zus`: health contribution tier by cumulative YTD revenue (minus paid social), social contributions by mode; amounts for DRA in PUE/eZUS
 - **Tax payments ledger** &mdash; `jdg tax pay` closes reminders and feeds deductions; tax micro-account (mikrorachunek) shown in `jdg status`
 - **PIT-28** &mdash; annual ryczalt report with monthly income aggregation
+- **FX differences (kursowe różnice kursowe)** &mdash; `jdg fx add` / `jdg fx list`: signed per-invoice differences from the booking rate (NBP, revenue date) vs the settlement rate (bank, or NBP on payment date) or the received-PLN amount; entered as their own rows in revenue, PIT-28, the ZUS health-tier basis and JPK_EWP (K_8 signed, K_9 = the sale's ryczałt rate, K_2/K_3 = payment date). JPK_V7M is untouched (an FX difference is not VAT consideration)
 
 **Utilities**
 - **`jdg status` dashboard** &mdash; upcoming deadlines shifted to business days (20th: ryczalt + ZUS, 25th: VAT + JPK), unpaid invoices, monthly summary
@@ -372,6 +373,7 @@ Built for 2026 regulations:
 - **Ryczalt** &mdash; flat-rate income tax (12% for most IT services)
 - **ZUS** &mdash; health contribution only for ryczalt, progressive by annual income bracket
 - **Dane autoryzujace** &mdash; personal + prior-year income data used to authenticate JPK submissions without a qualified signature
+- **Roznice kursowe** &mdash; art. 6 ust. 1c ustawy o ryczalcie applies art. 24c ustawy o PIT *odpowiednio*: positive sales-related differences increase revenue, negative differences reduce the revenue of the year in which they arose (minus sign, same ryczalt rate column as the sale), recognised in the month the payment arrived. Tool policy (not a legal position): a loss month may push the monthly base below zero &mdash; the monthly advance is floored at 0 and the annual PIT-28 reconciles (the statute is year-based; month-level carry-forward is unsettled)
 
 ---
 
