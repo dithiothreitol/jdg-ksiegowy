@@ -37,10 +37,13 @@ class ZUSHealthTier:
 @dataclass(frozen=True)
 class ZUSSocialTier:
     mode: ZUSSocialMode
-    monthly_contribution: Decimal  # bez dobrowolnej chorobowej
+    monthly_contribution: Decimal  # z Funduszem Pracy, bez dobrowolnej chorobowej
     sickness_optional: Decimal
     label: str
     kedu_code: str  # kod tytulu ubezpieczenia
+    # Czesc `monthly_contribution` na Fundusz Pracy i Fundusz Solidarnosciowy (2.45%, gdy podstawa
+    # >= placa minimalna). To nie skladka na ubezpieczenia spoleczne — nie odlicza sie od przychodu.
+    labour_fund: Decimal = Decimal("0.00")
 
 
 @dataclass(frozen=True)
@@ -103,6 +106,7 @@ PARAMS: dict[int, YearParams] = {
                 Decimal("138.47"),
                 "Pełne (60% prognozowanego przeciętnego)",
                 "0510",
+                labour_fund=Decimal("138.47"),
             ),
         },  # fmt: skip
     ),

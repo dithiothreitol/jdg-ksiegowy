@@ -1,8 +1,9 @@
 """Zobowiazania miesieczne ryczaltowca: ryczalt, skladki ZUS — czysta logika, bez bazy.
 
 - Przychod miesiaca wg daty uzyskania przychodu (art. 14 ust. 1c ustawy o PIT).
-- Ryczalt: (przychod - zaplacone w miesiacu skladki spoleczne - 50% zaplaconej zdrowotnej)
-  x stawka; podstawa i podatek zaokraglane do pelnych zlotych (art. 63 Ordynacji).
+- Ryczalt: (przychod - zaplacone w miesiacu skladki spoleczne bez Funduszu Pracy - 50%
+  zaplaconej zdrowotnej) x stawka; podstawa i podatek zaokraglane do pelnych zlotych
+  (art. 63 Ordynacji).
 - Zdrowotna: prog wg przychodu narastajaco od poczatku roku pomniejszonego o zaplacone
   skladki spoleczne; od miesiaca przekroczenia progu obowiazuje wyzsza skladka.
 """
@@ -44,10 +45,11 @@ def revenue(invoices: Iterable[Invoice], year: int, month: int | None = None) ->
 def paid_in(
     payments: Iterable[TaxPayment], kind: str, year: int, month: int | None = None
 ) -> Decimal:
-    """Suma zaplat danego rodzaju, ktore WPLYNELY w okresie (wg daty zaplaty)."""
+    """Suma zaplat danego rodzaju, ktore WPLYNELY w okresie (wg daty zaplaty), bez czesci
+    na Fundusz Pracy — ta nie podlega odliczeniu."""
     return sum(
         (
-            p.amount
+            p.amount - p.labour_fund
             for p in payments
             if p.type == kind
             and p.paid_at is not None

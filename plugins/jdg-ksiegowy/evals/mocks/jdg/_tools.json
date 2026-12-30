@@ -1684,6 +1684,22 @@
             "default": null,
             "description": "Data zapłaty.",
             "title": "Paid On"
+          },
+          "labour_fund": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Fundusz Pracy w kwocie zus_social (nieodliczany; domyślnie wyliczony).",
+            "title": "Labour Fund"
           }
         },
         "required": [

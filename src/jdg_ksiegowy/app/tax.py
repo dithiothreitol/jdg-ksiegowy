@@ -28,6 +28,7 @@ from jdg_ksiegowy.tax.zus import (
     MissingTaxParamsError,
     get_social_contribution,
     get_zus_tier,
+    params_for,
 )
 
 PaymentKind = Literal["ryczalt", "vat", "zus_health", "zus_social"]
@@ -172,7 +173,8 @@ class ZusView(BaseModel):
     health_tier: str
     health: Decimal
     social_mode: str
-    social: Decimal
+    social: Decimal  # z Funduszem Pracy
+    labour_fund: Decimal  # Fundusz Pracy w `social` — nie odlicza sie od przychodu
     total: Decimal
     deadline: date
     how_to_file: str
@@ -198,6 +200,7 @@ def zus(month: int, year: int) -> ZusView:
         health=c.health,
         social_mode=c.social_mode.value,
         social=c.social,
+        labour_fund=params_for(year).social[c.social_mode].labour_fund,
         total=c.total,
         deadline=monthly_deadlines(month, year)["zus"],
         how_to_file="Deklaracja DRA w PUE/eZUS (lub Płatnik); składki na rachunek ZUS.",
@@ -210,25 +213,59 @@ class PaymentView(BaseModel):
     period: str
     type: str
     amount: Decimal
+    labour_fund: Decimal
     due_date: date
     paid_at: datetime | None
 
     @classmethod
     def of(cls, p: TaxPayment) -> PaymentView:
         return cls(period=f"{p.year}-{p.month:02d}", type=p.type, amount=p.amount,
-                   due_date=p.due_date, paid_at=p.paid_at)  # fmt: skip
+                   labour_fund=p.labour_fund, due_date=p.due_date, paid_at=p.paid_at)  # fmt: skip
 
 
 class PaymentList(BaseModel):
     payments: list[PaymentView]
 
 
+def _labour_fund(year: int, month: int, amount: Decimal) -> Decimal:
+    """Fundusz Pracy w zaplacie skladek spolecznych; kwota inna niz wyliczona wymaga decyzji."""
+    try:
+        mode = social_mode_on(date(year, month, 1))
+        due = get_social_contribution(mode, settings.seller.zus_voluntary_sickness, year=year)
+        labour_fund = params_for(year).social[mode].labour_fund
+    except MissingTaxParamsError as e:
+        raise InvalidInputError(
+            f"Nie wiadomo, ile wpłaty przypada na Fundusz Pracy. {e}",
+            hint="Podaj --labour-fund (0, gdy nie opłacasz Funduszu Pracy).",
+        ) from e
+    if labour_fund and amount != due:
+        raise InvalidInputError(
+            f"Kwota {amount} różni się od wyliczonych składek społecznych {due} "
+            f"(w tym Fundusz Pracy {labour_fund}, który nie podlega odliczeniu)",
+            hint="Podaj --labour-fund: część wpłaty na Fundusz Pracy (0, gdy jej nie zawiera).",
+        )
+    return labour_fund
+
+
 def record_payment(
-    kind: PaymentKind, year: int, month: int, amount: Decimal, paid_on: date | None = None
+    kind: PaymentKind,
+    year: int,
+    month: int,
+    amount: Decimal,
+    paid_on: date | None = None,
+    labour_fund: Decimal | None = None,
 ) -> PaymentView:
     """Zapisz zaplate podatku/skladki — gasi przypomnienie i wchodzi do odliczen."""
     if amount <= 0:
         raise InvalidInputError("Kwota zapłaty musi być dodatnia")
+    if kind != "zus_social":
+        if labour_fund:
+            raise InvalidInputError("Fundusz Pracy dotyczy tylko zapłat zus_social")
+        labour_fund = Decimal("0")
+    elif labour_fund is None:
+        labour_fund = _labour_fund(year, month, amount)
+    if not 0 <= labour_fund <= amount:
+        raise InvalidInputError("Fundusz Pracy musi mieścić się w kwocie zapłaty")
     due_key = "zus" if kind.startswith("zus") else ("vat_jpk" if kind == "vat" else "ryczalt")
     payment = TaxPayment(
         type=kind,
@@ -237,6 +274,7 @@ def record_payment(
         amount=amount,
         due_date=monthly_deadlines(month, year)[due_key],
         paid_at=datetime.combine(paid_on or date.today(), datetime.min.time()),
+        labour_fund=labour_fund,
     )
     TaxPaymentRepository().record(payment)
     audit("tax.pay", f"{kind} {year}-{month:02d}", "ok", {"amount": str(amount)})

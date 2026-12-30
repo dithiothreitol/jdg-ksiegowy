@@ -7,6 +7,7 @@
     "health": "830.58",
     "social_mode": "employment",
     "social": "0.00",
+    "labour_fund": "0.00",
     "total": "830.58",
     "deadline": "2026-11-20",
     "how_to_file": "Deklaracja DRA w PUE/eZUS (lub Platnik); skladki na rachunek ZUS."

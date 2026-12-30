@@ -73,11 +73,18 @@ def pay(
     year: Annotated[int, typer.Option(help="Rok okresu, którego dotyczy zapłata.")],
     month: Annotated[int, typer.Option(min=1, max=12, help="Miesiąc okresu.")],
     paid_on: Annotated[date | None, typer.Option(parser=day, help="Data zapłaty.")] = None,
+    labour_fund: Annotated[
+        Decimal | None,
+        typer.Option(
+            parser=money,
+            help="Fundusz Pracy w kwocie zus_social (nieodliczany; domyślnie wyliczony).",
+        ),
+    ] = None,
 ) -> app.PaymentView:
     """Zapisz zapłatę podatku lub składki (gasi przypomnienie, wchodzi do odliczeń)."""
     if kind not in ("ryczalt", "vat", "zus_health", "zus_social"):
         raise typer.BadParameter("dozwolone: ryczalt, vat, zus_health, zus_social")
-    return app.record_payment(kind, year, month, amount, paid_on)  # type: ignore[arg-type]
+    return app.record_payment(kind, year, month, amount, paid_on, labour_fund)  # type: ignore[arg-type]
 
 
 @command(tax, "payments", output=app.PaymentList, prefix="tax", read_only=True)
