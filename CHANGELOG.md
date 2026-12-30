@@ -2,6 +2,13 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/), wersje: [SemVer](https://semver.org/lang/pl/).
 
+## [Nieopublikowane]
+
+### Dodane
+
+- `OCR_PROVIDER=claude_code`: odczyt faktur zakupu Claude z subskrypcji (przez `claude -p`), bez
+  klucza API i bez Ollamy.
+
 ## [1.0.2] — 2026-11-13
 
 ### Dodane

@@ -1,9 +1,10 @@
-"""OCR faktur zakupu — lokalny model wizyjny (Ollama) z fallbackiem na Claude.
+"""OCR faktur zakupu — lokalny model wizyjny (Ollama), Claude API albo Claude Code.
 
-Oba modele dostaja ten sam schemat wyjscia (`InvoiceExtraction`) wymuszony po stronie
-modelu: Ollama przez `format=<JSON Schema>`, Claude przez structured outputs
-(`messages.parse`). Wynik przechodzi deterministyczne kontrole (`check_extraction`)
-i zawsze trafia do usera jako podglad do akceptacji.
+Kazdy model dostaje ten sam schemat wyjscia (`InvoiceExtraction`) wymuszony po stronie
+modelu: Ollama przez `format=<JSON Schema>`, Claude API przez structured outputs
+(`messages.parse`), Claude Code (subskrypcja, bez klucza API) przez `--json-schema`.
+Wynik przechodzi deterministyczne kontrole (`check_extraction`) i zawsze trafia do usera
+jako podglad do akceptacji.
 
 Tekst z faktury (nazwa sprzedawcy, opis) pochodzi od kontrahenta: jest czyszczony
 i traktowany jako dane, nigdy jako polecenia.
@@ -13,14 +14,18 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import logging
 import mimetypes
+import os
 import re
+import subprocess
+import tempfile
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError
@@ -209,6 +214,17 @@ class OllamaOCR:
         return to_expense(extraction, source="ollama")
 
 
+def _claude_content(file_path: Path) -> list[dict[str, object]]:
+    """Dokument i polecenie w formacie Messages API (wspolnym dla API i Claude Code)."""
+    is_pdf = _is_pdf(file_path)
+    media = "application/pdf" if is_pdf else mimetypes.guess_type(str(file_path))[0] or "image/jpeg"
+    source = {"type": "base64", "media_type": media, "data": _b64(file_path.read_bytes())}
+    return [
+        {"type": "document" if is_pdf else "image", "source": source},
+        {"type": "text", "text": "Odczytaj dane tej faktury."},
+    ]
+
+
 class ClaudeOCR:
     """Claude (vision) ze structured outputs — odpowiedz walidowana schematem po stronie API."""
 
@@ -222,30 +238,69 @@ class ClaudeOCR:
         self.model = model or settings.ocr.claude_model
         self.max_tokens = settings.ocr.claude_max_tokens
 
-    @staticmethod
-    def _content(file_path: Path) -> list[dict[str, object]]:
-        data = _b64(file_path.read_bytes())
-        document: dict[str, object]
-        if _is_pdf(file_path):
-            source = {"type": "base64", "media_type": "application/pdf", "data": data}
-            document = {"type": "document", "source": source}
-        else:
-            media = mimetypes.guess_type(str(file_path))[0] or "image/jpeg"
-            source = {"type": "base64", "media_type": media, "data": data}
-            document = {"type": "image", "source": source}
-        return [document, {"type": "text", "text": "Odczytaj dane tej faktury."}]
-
     def extract(self, file_path: Path) -> ExtractedExpense:
         response = self._client.messages.parse(
             model=self.model,
             max_tokens=self.max_tokens,
             system=OCR_INSTRUCTIONS,
-            messages=[{"role": "user", "content": self._content(file_path)}],  # type: ignore[misc,list-item]
+            messages=[{"role": "user", "content": _claude_content(file_path)}],  # type: ignore[misc,list-item]
             output_format=InvoiceExtraction,
         )
         if response.stop_reason == "refusal" or response.parsed_output is None:
             raise OCRError(f"OCR (claude): brak odczytu (stop_reason={response.stop_reason})")
         return to_expense(response.parsed_output, source="claude")
+
+
+class ClaudeCodeOCR:
+    """Claude z subskrypcji uzytkownika przez `claude -p` — bez klucza API.
+
+    Sesja nie ma narzedzi, serwerow MCP ani ustawien uzytkownika: tresc faktury moze trafic
+    tylko do pol schematu. Klucze API sa usuwane ze srodowiska, bo mialyby pierwszenstwo
+    przed subskrypcja.
+    """
+
+    TIMEOUT = 180
+
+    def __init__(self, model: str | None = None):
+        self.model = model or settings.ocr.claude_model
+
+    def extract(self, file_path: Path) -> ExtractedExpense:
+        message = {
+            "type": "user",
+            "message": {"role": "user", "content": _claude_content(file_path)},
+        }
+        command = [
+            "claude", "-p", "--safe-mode", "--tools", "", "--no-session-persistence",
+            "--model", self.model,
+            "--system-prompt", OCR_INSTRUCTIONS,
+            "--json-schema", json.dumps(InvoiceExtraction.model_json_schema()),
+            "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+        ]  # fmt: skip
+        api_keys = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}
+        try:
+            run = subprocess.run(
+                command,
+                input=json.dumps(message) + "\n",
+                capture_output=True,
+                encoding="utf-8",
+                env={k: v for k, v in os.environ.items() if k not in api_keys},
+                cwd=tempfile.gettempdir(),
+                timeout=self.TIMEOUT,
+            )
+        except FileNotFoundError:
+            raise OCRError("nie znaleziono polecenia `claude` — zainstaluj Claude Code") from None
+        except subprocess.TimeoutExpired:
+            raise OCRError(f"Claude Code nie odpowiedział w {self.TIMEOUT} s") from None
+        events = [json.loads(line) for line in run.stdout.splitlines() if line.startswith("{")]
+        result: dict[str, Any] = next((e for e in events if e.get("type") == "result"), {})
+        if result.get("is_error") or "structured_output" not in result:
+            reason = result.get("result") or run.stderr.strip() or f"kod wyjścia {run.returncode}"
+            raise OCRError(f"OCR (claude_code): brak odczytu: {reason}")
+        try:
+            extraction = InvoiceExtraction.model_validate(result["structured_output"])
+        except ValidationError as e:
+            raise OCRError(f"OCR (claude_code): odpowiedź niezgodna ze schematem: {e}") from e
+        return to_expense(extraction, source="claude_code")
 
 
 @dataclass
@@ -272,6 +327,8 @@ def build_default_ocr() -> ExpenseOCR:
         return OllamaOCR()
     if provider == "claude":
         return ClaudeOCR()
+    if provider == "claude_code":
+        return ClaudeCodeOCR()
     if provider == "auto":
         try:
             claude: ExpenseOCR | None = ClaudeOCR()

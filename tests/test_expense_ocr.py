@@ -12,6 +12,7 @@ import pytest
 
 from jdg_ksiegowy.expenses.models import ExpenseCategory
 from jdg_ksiegowy.expenses.ocr import (
+    ClaudeCodeOCR,
     ClaudeOCR,
     ExtractedExpense,
     FallbackOCR,
@@ -194,6 +195,46 @@ def test_claude_without_key_raises():
     settings.anthropic_api_key = ""
     with pytest.raises(OCRError, match="ANTHROPIC_API_KEY"):
         ClaudeOCR(api_key="")
+
+
+# --- Claude Code (subskrypcja) ----------------------------------------------------------
+
+
+@pytest.fixture
+def claude_cli(monkeypatch):
+    """`claude -p` bez procesu: zapamietuje wywolanie, zwraca ustawione zdarzenie result."""
+    state = {"result": {"type": "result", "is_error": False, "structured_output": FIELDS}}
+
+    def run(command, **kw):
+        state.update(command=command, **kw)
+        lines = [json.dumps({"type": "system"}), json.dumps(state["result"])]
+        return SimpleNamespace(returncode=0, stdout="\n".join(lines), stderr="")
+
+    monkeypatch.setattr("jdg_ksiegowy.expenses.ocr.subprocess.run", run)
+    return state
+
+
+def test_claude_code_uses_subscription_and_no_tools(claude_cli, monkeypatch, tmp_path):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    pdf = tmp_path / "f.pdf"
+    pdf.write_bytes(b"%PDF")
+    result = ClaudeCodeOCR().extract(pdf)
+    assert (result.source, result.total_net) == ("claude_code", Decimal("100.00"))
+
+    command = claude_cli["command"]
+    assert command[command.index("--tools") + 1] == "" and "--safe-mode" in command
+    assert "ANTHROPIC_API_KEY" not in claude_cli["env"]
+    document = json.loads(claude_cli["input"])["message"]["content"][0]
+    assert document["type"] == "document"
+    assert base64.b64decode(document["source"]["data"]) == b"%PDF"
+
+
+def test_claude_code_error_is_reported(claude_cli, tmp_path):
+    claude_cli["result"] = {"type": "result", "is_error": True, "result": "Limit reached"}
+    img = tmp_path / "f.png"
+    img.write_bytes(b"x")
+    with pytest.raises(OCRError, match="Limit reached"):
+        ClaudeCodeOCR().extract(img)
 
 
 # --- fallback -----------------------------------------------------------------------

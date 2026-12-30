@@ -322,6 +322,7 @@ Two-tier architecture:
 |------|-------|-------|
 | **Primary** (daily chat, intent &rarr; skill dispatch, JSON output) | [`qwen3.5`](https://ollama.com/library/qwen3.5) via Ollama &mdash; `35b` MoE on desktop (&ge; 32 GB RAM), `9b` baseline elsewhere | Local, ~0 PLN |
 | **Vision** (OCR faktur zakupu from PDF / JPG / PNG) | [`pixtral:12b`](https://ollama.com/library/pixtral) via Ollama | Local, CPU inference OK |
+| **OCR on a Claude subscription** (`OCR_PROVIDER=claude_code`) | `claude -p` from Claude Code, no API key, no tools | Included in the plan |
 | **OCR fallback** (when the local model fails) | Claude API (`OCR_CLAUDE_MODEL`, default Haiku 5.5) | ~2 PLN / month typical |
 | **Optional chat fallback** (tricky tax Q&A) | Claude API (pay-as-you-go) | Opt-in via `ANTHROPIC_API_KEY` |
 
