@@ -4280,7 +4280,7 @@
           "flags": [
             "csv_path"
           ],
-          "help": "Wyciąg CSV z banku (mBank lub generyczny).",
+          "help": "Wyciąg CSV z banku (mBank, Nest Bank lub generyczny).",
           "kind": "argument",
           "multiple": false,
           "name": "csv_path",

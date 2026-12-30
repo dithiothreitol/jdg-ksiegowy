@@ -169,7 +169,9 @@ def mark(
 
 @command(payment, "import", output=contracts_app.PaymentImport, prefix="payment")
 def import_csv(
-    csv_path: Annotated[Path, typer.Argument(help="Wyciąg CSV z banku (mBank lub generyczny).")],
+    csv_path: Annotated[
+        Path, typer.Argument(help="Wyciąg CSV z banku (mBank, Nest Bank lub generyczny).")
+    ],
     auto_mark: Annotated[bool, typer.Option(help="Oznacz dopasowane jako zapłacone.")] = False,
 ) -> contracts_app.PaymentImport:
     """Dopasuj wpływy z wyciągu do niezapłaconych faktur."""

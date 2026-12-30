@@ -98,7 +98,7 @@ od 1.04.2026) jest blokowany — najpierw `jdg ksef send`.
 
 - `jdg payment mark A1/11/2026 --paid-on 2026-11-20`
 - `jdg payment import wyciag.csv` — podglad dopasowan (numer faktury w tytule, potem kwota i termin);
-  `--auto-mark` oznacza dopasowane. Najpierw pokaz podglad.
+  `--auto-mark` oznacza dopasowane. Najpierw pokaz podglad. Formaty: mBank, Nest Bank, generyczny.
 - `jdg invoice list [--year R --month M] [--unpaid]` — rejestr; `jdg invoice show A1/11/2026` —
   szczegoly z numerem KSeF i sciezkami plikow; `jdg status` pokazuje faktury po terminie.
 
