@@ -782,6 +782,10 @@
       "name": "expense add",
       "output_schema": {
         "properties": {
+          "cash_method": {
+            "title": "Cash Method",
+            "type": "boolean"
+          },
           "category": {
             "title": "Category",
             "type": "string"
@@ -854,6 +858,18 @@
             ],
             "title": "Net"
           },
+          "paid_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paid On"
+          },
           "receive_date": {
             "format": "date",
             "title": "Receive Date",
@@ -886,6 +902,18 @@
             ],
             "title": "Vat"
           },
+          "vat_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vat Date"
+          },
           "vat_deduction_pct": {
             "anyOf": [
               {
@@ -914,7 +942,10 @@
           "deductible_vat",
           "reverse_charge",
           "ksef_number",
-          "file_path"
+          "file_path",
+          "cash_method",
+          "paid_on",
+          "vat_date"
         ],
         "title": "ExpenseView",
         "type": "object"
@@ -1130,6 +1161,33 @@
           "choices": null,
           "default": false,
           "flags": [
+            "--cash-method",
+            "--no-cash-method"
+          ],
+          "help": "Metoda kasowa sprzedawcy: VAT odliczany po zapłacie.",
+          "kind": "option",
+          "multiple": false,
+          "name": "cash_method",
+          "required": false,
+          "type": "bool"
+        },
+        {
+          "choices": null,
+          "default": null,
+          "flags": [
+            "--paid-on"
+          ],
+          "help": "Data zapłaty (metoda kasowa).",
+          "kind": "option",
+          "multiple": false,
+          "name": "paid_on",
+          "required": false,
+          "type": "date"
+        },
+        {
+          "choices": null,
+          "default": false,
+          "flags": [
             "--dry-run",
             "--no-dry-run"
           ],
@@ -1151,6 +1209,10 @@
         "$defs": {
           "ExpenseView": {
             "properties": {
+              "cash_method": {
+                "title": "Cash Method",
+                "type": "boolean"
+              },
               "category": {
                 "title": "Category",
                 "type": "string"
@@ -1223,6 +1285,18 @@
                 ],
                 "title": "Net"
               },
+              "paid_on": {
+                "anyOf": [
+                  {
+                    "format": "date",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Paid On"
+              },
               "receive_date": {
                 "format": "date",
                 "title": "Receive Date",
@@ -1255,6 +1329,18 @@
                 ],
                 "title": "Vat"
               },
+              "vat_date": {
+                "anyOf": [
+                  {
+                    "format": "date",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Vat Date"
+              },
               "vat_deduction_pct": {
                 "anyOf": [
                   {
@@ -1283,7 +1369,10 @@
               "deductible_vat",
               "reverse_charge",
               "ksef_number",
-              "file_path"
+              "file_path",
+              "cash_method",
+              "paid_on",
+              "vat_date"
             ],
             "title": "ExpenseView",
             "type": "object"
@@ -1377,12 +1466,220 @@
     },
     {
       "confirmable": false,
+      "help": "Zapisz zapłatę faktury z metodą kasową (od niej zależy miesiąc odliczenia VAT).",
+      "name": "expense pay",
+      "output_schema": {
+        "properties": {
+          "cash_method": {
+            "title": "Cash Method",
+            "type": "boolean"
+          },
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "deductible_vat": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Deductible Vat"
+          },
+          "document_number": {
+            "title": "Document Number",
+            "type": "string"
+          },
+          "file_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Path"
+          },
+          "gross": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Gross"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "issue_date": {
+            "format": "date",
+            "title": "Issue Date",
+            "type": "string"
+          },
+          "ksef_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ksef Number"
+          },
+          "net": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Net"
+          },
+          "paid_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paid On"
+          },
+          "receive_date": {
+            "format": "date",
+            "title": "Receive Date",
+            "type": "string"
+          },
+          "reverse_charge": {
+            "title": "Reverse Charge",
+            "type": "boolean"
+          },
+          "seller_country": {
+            "title": "Seller Country",
+            "type": "string"
+          },
+          "seller_name": {
+            "title": "Seller Name",
+            "type": "string"
+          },
+          "seller_nip": {
+            "title": "Seller Nip",
+            "type": "string"
+          },
+          "vat": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Vat"
+          },
+          "vat_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vat Date"
+          },
+          "vat_deduction_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Vat Deduction Pct"
+          }
+        },
+        "required": [
+          "id",
+          "seller_name",
+          "seller_nip",
+          "seller_country",
+          "document_number",
+          "issue_date",
+          "receive_date",
+          "category",
+          "net",
+          "vat",
+          "gross",
+          "vat_deduction_pct",
+          "deductible_vat",
+          "reverse_charge",
+          "ksef_number",
+          "file_path",
+          "cash_method",
+          "paid_on",
+          "vat_date"
+        ],
+        "title": "ExpenseView",
+        "type": "object"
+      },
+      "params": [
+        {
+          "choices": null,
+          "default": null,
+          "flags": [
+            "expense_id"
+          ],
+          "help": "Id kosztu z `jdg expense list`.",
+          "kind": "argument",
+          "multiple": false,
+          "name": "expense_id",
+          "required": true,
+          "type": "str"
+        },
+        {
+          "choices": null,
+          "default": null,
+          "flags": [
+            "--paid-on"
+          ],
+          "help": "Data zapłaty (domyślnie dziś).",
+          "kind": "option",
+          "multiple": false,
+          "name": "paid_on",
+          "required": false,
+          "type": "date"
+        }
+      ],
+      "read_only": false
+    },
+    {
+      "confirmable": false,
       "help": "Odczytaj fakturę zakupu przez OCR (lokalny model, fallback Claude).",
       "name": "expense scan",
       "output_schema": {
         "$defs": {
           "ExpenseView": {
             "properties": {
+              "cash_method": {
+                "title": "Cash Method",
+                "type": "boolean"
+              },
               "category": {
                 "title": "Category",
                 "type": "string"
@@ -1455,6 +1752,18 @@
                 ],
                 "title": "Net"
               },
+              "paid_on": {
+                "anyOf": [
+                  {
+                    "format": "date",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Paid On"
+              },
               "receive_date": {
                 "format": "date",
                 "title": "Receive Date",
@@ -1487,6 +1796,18 @@
                 ],
                 "title": "Vat"
               },
+              "vat_date": {
+                "anyOf": [
+                  {
+                    "format": "date",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Vat Date"
+              },
               "vat_deduction_pct": {
                 "anyOf": [
                   {
@@ -1515,7 +1836,10 @@
               "deductible_vat",
               "reverse_charge",
               "ksef_number",
-              "file_path"
+              "file_path",
+              "cash_method",
+              "paid_on",
+              "vat_date"
             ],
             "title": "ExpenseView",
             "type": "object"
@@ -2759,6 +3083,14 @@
       "name": "jpk build",
       "output_schema": {
         "properties": {
+          "awaiting_payment": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Awaiting Payment",
+            "type": "array"
+          },
           "correction_no": {
             "title": "Correction No",
             "type": "integer"
@@ -3006,6 +3338,14 @@
       "name": "jpk build-ewp",
       "output_schema": {
         "properties": {
+          "awaiting_payment": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Awaiting Payment",
+            "type": "array"
+          },
           "correction_no": {
             "title": "Correction No",
             "type": "integer"

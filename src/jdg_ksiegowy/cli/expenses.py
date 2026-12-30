@@ -38,6 +38,12 @@ def add(
     ] = False,
     file_path: Annotated[str | None, typer.Option(help="Dowód (PDF/JPG/XML).")] = None,
     notes: Annotated[str | None, typer.Option()] = None,
+    cash_method: Annotated[
+        bool, typer.Option(help="Metoda kasowa sprzedawcy: VAT odliczany po zapłacie.")
+    ] = False,
+    paid_on: Annotated[
+        date | None, typer.Option(parser=day, help="Data zapłaty (metoda kasowa).")
+    ] = None,
     dry_run: Annotated[bool, typer.Option()] = False,
 ) -> app.ExpenseView:
     """Zarejestruj fakturę zakupu."""
@@ -58,9 +64,22 @@ def add(
             reverse_charge=reverse_charge,
             file_path=file_path,
             notes=notes,
+            cash_method=cash_method,
+            paid_on=paid_on,
         ),
         dry_run=dry_run,
     )
+
+
+@command(expense, "pay", output=app.ExpenseView, prefix="expense")
+def pay(
+    expense_id: Annotated[str, typer.Argument(help="Id kosztu z `jdg expense list`.")],
+    paid_on: Annotated[
+        date | None, typer.Option(parser=day, help="Data zapłaty (domyślnie dziś).")
+    ] = None,
+) -> app.ExpenseView:
+    """Zapisz zapłatę faktury z metodą kasową (od niej zależy miesiąc odliczenia VAT)."""
+    return app.pay_expense(expense_id, paid_on)
 
 
 @command(expense, "scan", output=app.ScanResult, prefix="expense")

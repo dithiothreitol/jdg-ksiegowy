@@ -60,4 +60,18 @@ jdg expense add --seller-name "Hetzner Online GmbH" --seller-nip DE812871812 --s
 - Kategorie: `uslugi_obce | materialy | media | paliwo | samochod | biuro | sprzet | szkolenia | inne`.
 - Brak NIP lub kwot → dopytaj, nie wymyslaj. Kontrahenta PL mozna sprawdzic: `jdg buyer lookup <NIP>`.
 
-`jdg expense list --year 2026 --month 11` — lista z VAT do odliczenia.
+`jdg expense list --year 2026 --month 11` — lista z VAT do odliczenia; `vat_date` wskazuje miesiac
+odliczenia.
+
+## Metoda kasowa
+
+Gdy sprzedawca rozlicza VAT metoda kasowa (dopisek na fakturze), VAT odlicza sie dopiero po
+zaplacie. `jdg ksef inbox --save` rozpoznaje takie faktury sam (`cash_method: true`); OCR nie —
+gdy widzisz dopisek, zapisz fakture przez `jdg expense add --cash-method`. Do czasu zaplaty
+`vat_date` jest puste, a faktura nie wchodzi do JPK.
+
+```bash
+jdg expense pay 5261040567-FV/9 --paid-on 2026-10-18   # id z `jdg expense list`
+```
+
+Date zaplaty podaje user (albo wyciag z banku) — nie zgaduj.

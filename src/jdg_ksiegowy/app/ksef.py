@@ -249,6 +249,10 @@ def inbox(
             path.write_bytes(xml)
             expense.file_path = str(path.resolve())
             expense.description = _description_from_fa(xml)
+            if _is_cash_method(xml):
+                expense.cash_method = True
+                note = "metoda kasowa: VAT do odliczenia po zapłacie (`jdg expense pay`)"
+                expense.notes = f"{expense.notes}; {note}" if expense.notes else note
             repo.save(expense)
             known_ids.add(expense.id)
             known_ksef.add(meta.ksef_number)
@@ -295,6 +299,14 @@ def _description_from_fa(xml: bytes) -> str:
     except etree.XMLSyntaxError:
         return ""
     return clean_text("; ".join(names[:3]))[:100]
+
+
+def _is_cash_method(xml: bytes) -> bool:
+    """Adnotacja P_16 = 1: sprzedawca rozlicza VAT metoda kasowa."""
+    try:
+        return etree.fromstring(xml).findtext(".//{*}Adnotacje/{*}P_16") == "1"
+    except etree.XMLSyntaxError:
+        return False
 
 
 class BackfillItem(BaseModel):

@@ -438,6 +438,26 @@
             "default": null,
             "title": "Notes"
           },
+          "cash_method": {
+            "default": false,
+            "description": "Metoda kasowa sprzedawcy: VAT odliczany po zapłacie.",
+            "title": "Cash Method",
+            "type": "boolean"
+          },
+          "paid_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Data zapłaty (metoda kasowa).",
+            "title": "Paid On"
+          },
           "dry_run": {
             "default": false,
             "title": "Dry Run",
@@ -499,6 +519,44 @@
       "annotations": {
         "readOnlyHint": true,
         "idempotentHint": true
+      }
+    },
+    {
+      "name": "expense_pay",
+      "title": "jdg expense pay",
+      "description": "Zapisz zapłatę faktury z metodą kasową (od niej zależy miesiąc odliczenia VAT).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expense_id": {
+            "description": "Id kosztu z `jdg expense list`.",
+            "title": "Expense Id",
+            "type": "string"
+          },
+          "paid_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Data zapłaty (domyślnie dziś).",
+            "title": "Paid On"
+          }
+        },
+        "required": [
+          "expense_id"
+        ],
+        "title": "expense_pay",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {

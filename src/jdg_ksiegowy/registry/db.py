@@ -151,7 +151,7 @@ class ExpenseRecord(Base):
     seller_country: Mapped[str | None] = mapped_column(String, default="PL")
     document_number: Mapped[str] = mapped_column(String)
     issue_date: Mapped[date]
-    receive_date: Mapped[date]  # data wplywu — decyduje o miesiacu JPK
+    receive_date: Mapped[date]  # data wplywu — decyduje o miesiacu JPK (poza metoda kasowa)
     description: Mapped[str | None] = mapped_column(String)
     category: Mapped[str | None] = mapped_column(String)
     total_net: Mapped[Decimal] = mapped_column(Money)
@@ -163,6 +163,8 @@ class ExpenseRecord(Base):
     file_path: Mapped[str | None] = mapped_column(String)
     notes: Mapped[str | None] = mapped_column(String)
     ksef_number: Mapped[str | None] = mapped_column(String, index=True)
+    cash_method: Mapped[bool] = mapped_column(default=False)  # VAT do odliczenia po zaplacie
+    paid_on: Mapped[date | None]
     created_at: Mapped[datetime | None] = mapped_column(default=datetime.now)
 
 
