@@ -28,7 +28,8 @@ jdg tax zus --year 2026 --month 10
 ```
 
 Zdrowotna wg progu przychodu **narastajaco od poczatku roku** (pomniejszonego o zaplacone
-skladki spoleczne) — prog zmienia sie od miesiaca przekroczenia. Spoleczne wg trybu z `.env`.
+skladki spoleczne) — prog zmienia sie od miesiaca przekroczenia. Spoleczne wg trybu z `.env`;
+`social` zawiera Fundusz Pracy (`labour_fund`).
 Deklaracje DRA user sklada w PUE/eZUS (`how_to_file`); narzedzie podaje kwoty.
 
 ## Zaplaty
@@ -38,9 +39,12 @@ jdg tax pay ryczalt --amount 1250 --year 2026 --month 10 --paid-on 2026-11-18
 jdg tax payments --year 2026
 ```
 
-Rodzaje: `ryczalt | vat | zus_health | zus_social`. Zapis gasi przypomnienie, a zaplacone
-skladki wchodza do odliczen (od przychodu: spoleczne; 50% zaplaconej zdrowotnej). Zapisuj
-tylko zaplaty potwierdzone przez usera, z kwota faktycznie przelana.
+Rodzaje: `ryczalt | vat | zus_health | zus_social`. Dla `zus_social` podaj cala wplate z Funduszem
+Pracy: narzedzie samo wydzieli te czesc, bo nie podlega odliczeniu. Gdy kwota rozni sie od
+wyliczonej, odmowi i poprosi o `--labour-fund` — zapytaj usera, nie zgaduj.
+
+Zapis gasi przypomnienie, a zaplacone skladki wchodza do odliczen (od przychodu: spoleczne;
+50% zaplaconej zdrowotnej). Zapisuj tylko zaplaty potwierdzone przez usera, z kwota faktycznie przelana.
 
 ## Kalkulator
 

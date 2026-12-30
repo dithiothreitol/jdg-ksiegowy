@@ -615,6 +615,7 @@ class TaxPayment:
     amount: Decimal
     due_date: date
     paid_at: datetime | None
+    labour_fund: Decimal = Decimal("0")  # czesc `amount` nieodliczana od przychodu (zus_social)
 
 
 class TaxPaymentRepository:
@@ -633,6 +634,7 @@ class TaxPaymentRepository:
                 )
             ) or TaxPaymentRecord(type=payment.type, year=payment.year, month=payment.month)
             r.amount = payment.amount
+            r.labour_fund = payment.labour_fund
             r.due_date = payment.due_date
             r.paid = payment.paid_at is not None
             r.paid_at = payment.paid_at
@@ -653,6 +655,7 @@ class TaxPaymentRepository:
                     amount=r.amount,
                     due_date=r.due_date,
                     paid_at=r.paid_at if r.paid else None,
+                    labour_fund=r.labour_fund,
                 )
                 for r in rows
             ]

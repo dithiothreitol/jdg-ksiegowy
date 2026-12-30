@@ -6,12 +6,15 @@ from decimal import Decimal
 import pytest
 from lxml import etree
 
+from jdg_ksiegowy.app import tax as tax_app
+from jdg_ksiegowy.app.errors import InvalidInputError
+from jdg_ksiegowy.config import settings
 from jdg_ksiegowy.invoice.models import Buyer, Invoice, LineItem
-from jdg_ksiegowy.registry.repository import TaxPayment
+from jdg_ksiegowy.registry.repository import TaxPayment, TaxPaymentRepository
 from jdg_ksiegowy.tax.deadlines import annual_deadlines, monthly_deadlines, next_business_day
 from jdg_ksiegowy.tax.jpk import generate_jpk_v7m
 from jdg_ksiegowy.tax.microaccount import is_valid_nrb, microaccount
-from jdg_ksiegowy.tax.obligations import monthly_contributions, ryczalt
+from jdg_ksiegowy.tax.obligations import monthly_contributions, monthly_ryczalt, ryczalt
 from jdg_ksiegowy.tax.validation import validate_jpk
 from jdg_ksiegowy.tax.zus import MissingTaxParamsError, ZUSSocialMode, params_for
 from tests.helpers import InvoiceRow
@@ -93,6 +96,39 @@ def test_social_contributions_paid_reduce_threshold_basis():
 def test_ryczalt_rounding_to_full_zloty():
     r = ryczalt(Decimal("10833.33"), Decimal("415.29"), Decimal("12"))
     assert (r.base, r.tax) == (Decimal("10418"), Decimal("1250"))  # 1250.16 -> 1250
+
+
+def test_labour_fund_reduces_neither_revenue_nor_health_threshold_basis():
+    paid = TaxPayment(
+        "zus_social", 2026, 7, Decimal("1926.76"), date(2026, 8, 20), datetime(2026, 8, 20),
+        labour_fund=Decimal("138.47"),
+    )  # fmt: skip
+    invoices = [_inv(8, "20000")]
+    assert monthly_ryczalt(invoices, [paid], 2026, 8, Decimal("12")).deductions == Decimal(
+        "1788.29"
+    )
+    august = monthly_contributions(
+        invoices, [paid], 2026, 8, social_mode=ZUSSocialMode.FULL, voluntary_sickness=True
+    )
+    assert august.revenue_ytd == Decimal("18211.71")
+
+
+@pytest.mark.parametrize(("sickness", "due"), [(False, "1788.29"), (True, "1926.76")])
+def test_payment_splits_labour_fund_and_asks_when_amount_differs(
+    isolated_db, monkeypatch, sickness, due
+):
+    monkeypatch.setattr(settings.seller, "zus_social_mode", "full")
+    monkeypatch.setattr(settings.seller, "zus_voluntary_sickness", sickness)
+    payment = tax_app.record_payment("zus_social", 2026, 7, Decimal(due), date(2026, 8, 20))
+    assert payment.labour_fund == Decimal("138.47")
+    assert TaxPaymentRepository().list()[0].labour_fund == Decimal("138.47")
+    with pytest.raises(InvalidInputError, match="Fundusz Pracy") as e:
+        tax_app.record_payment("zus_social", 2026, 7, Decimal("1649.82"))
+    assert "--labour-fund" in (e.value.hint or "")
+    manual = tax_app.record_payment(
+        "zus_social", 2026, 7, Decimal("1649.82"), labour_fund=Decimal("0")
+    )
+    assert manual.labour_fund == 0
 
 
 def test_missing_year_params_is_explicit():

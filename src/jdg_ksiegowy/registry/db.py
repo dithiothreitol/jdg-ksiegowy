@@ -176,6 +176,8 @@ class TaxPaymentRecord(Base):
     month: Mapped[int]
     year: Mapped[int]
     amount: Mapped[Decimal] = mapped_column(Money)
+    # Czesc wplaty zus_social na Fundusz Pracy — nie podlega odliczeniu od przychodu.
+    labour_fund: Mapped[Decimal] = mapped_column(Money, default=Decimal("0"), server_default="0")
     due_date: Mapped[date]
     paid: Mapped[bool | None] = mapped_column(default=False)
     paid_at: Mapped[datetime | None]

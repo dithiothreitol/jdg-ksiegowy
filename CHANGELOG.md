@@ -2,6 +2,14 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/), wersje: [SemVer](https://semver.org/lang/pl/).
 
+## [Nieopublikowane]
+
+### Naprawione
+
+- Fundusz Pracy nie jest juz odliczany od przychodu. `jdg tax pay zus_social` wydziela go z wplaty
+  (`labour_fund`), a przy kwocie innej niz wyliczona wymaga `--labour-fund`. Zaplaty zapisane
+  wczesniej pozostaja bez zmian (`labour_fund = 0`) — popraw je ponownym `jdg tax pay`.
+
 ## [1.0.2] — 2026-11-13
 
 ### Dodane

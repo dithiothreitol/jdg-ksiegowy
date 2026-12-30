@@ -5222,6 +5222,17 @@
             "title": "Due Date",
             "type": "string"
           },
+          "labour_fund": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Labour Fund"
+          },
           "paid_at": {
             "anyOf": [
               {
@@ -5247,6 +5258,7 @@
           "period",
           "type",
           "amount",
+          "labour_fund",
           "due_date",
           "paid_at"
         ],
@@ -5318,6 +5330,19 @@
           "name": "paid_on",
           "required": false,
           "type": "date"
+        },
+        {
+          "choices": null,
+          "default": null,
+          "flags": [
+            "--labour-fund"
+          ],
+          "help": "Fundusz Pracy w kwocie zus_social (nieodliczany; domyślnie wyliczony).",
+          "kind": "option",
+          "multiple": false,
+          "name": "labour_fund",
+          "required": false,
+          "type": "Decimal"
         }
       ],
       "read_only": false
@@ -5346,6 +5371,17 @@
                 "title": "Due Date",
                 "type": "string"
               },
+              "labour_fund": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "title": "Labour Fund"
+              },
               "paid_at": {
                 "anyOf": [
                   {
@@ -5371,6 +5407,7 @@
               "period",
               "type",
               "amount",
+              "labour_fund",
               "due_date",
               "paid_at"
             ],
@@ -5623,6 +5660,17 @@
             "title": "How To File",
             "type": "string"
           },
+          "labour_fund": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Labour Fund"
+          },
           "period": {
             "title": "Period",
             "type": "string"
@@ -5672,6 +5720,7 @@
           "health",
           "social_mode",
           "social",
+          "labour_fund",
           "total",
           "deadline",
           "how_to_file"

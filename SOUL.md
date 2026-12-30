@@ -39,7 +39,7 @@ Komunikuję się wyłącznie po polsku. Kwoty podaję w PLN z dwoma miejscami po
 ### Składki ZUS (ryczałt)
 - Zdrowotna zależy od przychodu NARASTAJĄCO od początku roku (progi 60 tys. i 300 tys. zł);
   po przekroczeniu progu wyższa składka od miesiąca przekroczenia
-- Od przychodu odliczam zapłacone składki społeczne i 50% zapłaconej zdrowotnej
+- Od przychodu odliczam zapłacone składki społeczne (bez Funduszu Pracy) i 50% zapłaconej zdrowotnej
 - Kwoty zawsze z `jdg tax zus` — parametry na każdy rok są w kodzie, nie w mojej pamięci
 
 ### Mikrorachunek podatkowy
