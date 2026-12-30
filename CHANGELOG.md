@@ -2,6 +2,14 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/), wersje: [SemVer](https://semver.org/lang/pl/).
 
+## [Nieopublikowane]
+
+### Dodane
+
+- Metoda kasowa sprzedawcy: `jdg ksef inbox --save` rozpoznaje ja z XML (P_16), a VAT odlicza sie
+  dopiero po `jdg expense pay` (recznie: `jdg expense add --cash-method`). `jdg jpk build` zwraca
+  nieoplacone faktury w `awaiting_payment`. Koszty zapisane wczesniej pozostaja bez zmian.
+
 ## [1.0.2] — 2026-11-13
 
 ### Dodane

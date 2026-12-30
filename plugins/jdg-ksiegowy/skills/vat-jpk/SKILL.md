@@ -22,6 +22,8 @@ jdg jpk validate data/jpk/JPK_V7M_2026_10.xml
 Wynik zawiera P_38 (`vat_due`), P_39 (`vat_carry_forward` — nadwyzka z poprzedniej deklaracji,
 pobierana automatycznie z P_62 poprzedniego okresu), P_48 (`vat_deductible`), P_51 (`vat_to_pay`),
 P_62 (`vat_surplus` — przechodzi na nastepny miesiac) i `xsd_valid`.
+`awaiting_payment` — faktury zakupu z metoda kasowa bez zapisanej zaplaty: ich VAT nie jest
+odliczony. Zapytaj usera, czy i kiedy je oplacil, zapisz `jdg expense pay` i zbuduj plik ponownie.
 `invoice_count == 0` → ostrzez usera (brak faktur albo zly miesiac).
 Faktury z numerem KSeF dostaja w JPK `NrKSeF`, pozostale `BFK` — przed budowa sprawdz, czy
 faktury z okresu zostaly wyslane do KSeF. Sprzedaz z kodami `np`, `zw`, `0_wdt`, `0_exp`

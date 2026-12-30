@@ -16,6 +16,10 @@ from jdg_ksiegowy.expenses.ocr import OCRError, build_default_ocr, check_extract
 from jdg_ksiegowy.registry.repository import ExpenseRepository
 
 _CENT = Decimal("0.01")
+_NOT_CASH_HINT = (
+    "Gdy na fakturze jest „metoda kasowa”, zapisz ją przez `jdg expense add --cash-method`; "
+    "przy pozostałych data zapłaty nie wpływa na VAT."
+)
 
 
 class ExpenseView(BaseModel):
@@ -45,6 +49,9 @@ class ExpenseView(BaseModel):
     reverse_charge: bool
     ksef_number: str | None
     file_path: str | None
+    cash_method: bool
+    paid_on: date | None
+    vat_date: date | None  # miesiac odliczenia VAT; None = metoda kasowa, czeka na zaplate
 
     @classmethod
     def of(cls, e: Expense) -> ExpenseView:
@@ -65,6 +72,9 @@ class ExpenseView(BaseModel):
             reverse_charge=e.reverse_charge,
             ksef_number=e.ksef_number,
             file_path=e.file_path,
+            cash_method=e.cash_method,
+            paid_on=e.paid_on,
+            vat_date=e.vat_date,
         )
 
 
@@ -84,10 +94,14 @@ class AddExpenseInput(BaseModel):
     reverse_charge: bool = False
     file_path: str | None = None
     notes: str | None = None
+    cash_method: bool = False
+    paid_on: date | None = None
 
 
 def add_expense(inp: AddExpenseInput, *, dry_run: bool = False) -> ExpenseView:
     """Zarejestruj fakture zakupu. Przy imporcie uslug VAT mozna policzyc z netto x stawka."""
+    if inp.paid_on and not inp.cash_method:
+        raise InvalidInputError("Data zapłaty dotyczy tylko metody kasowej", hint=_NOT_CASH_HINT)
     net = inp.net.quantize(_CENT, rounding=ROUND_HALF_UP)
     if inp.vat is not None:
         vat = inp.vat.quantize(_CENT, rounding=ROUND_HALF_UP)
@@ -114,10 +128,28 @@ def add_expense(inp: AddExpenseInput, *, dry_run: bool = False) -> ExpenseView:
         reverse_charge=inp.reverse_charge,
         file_path=inp.file_path,
         notes=inp.notes,
+        cash_method=inp.cash_method,
+        paid_on=inp.paid_on,
     )
     if not dry_run:
         ExpenseRepository().save(expense)
         audit("expense.add", expense.id, "ok", {"net": str(net), "vat": str(vat)})
+    return ExpenseView.of(expense)
+
+
+def pay_expense(expense_id: str, paid_on: date | None = None) -> ExpenseView:
+    """Zapisz zaplate faktury z metoda kasowa — od niej zalezy miesiac odliczenia VAT."""
+    repo = ExpenseRepository()
+    expense = repo.get(expense_id)
+    if expense is None:
+        raise NotFoundError(
+            f"Koszt nie istnieje: {expense_id}", hint="Id podaje `jdg expense list`."
+        )
+    if not expense.cash_method:
+        raise InvalidInputError("To nie jest faktura z metodą kasową", hint=_NOT_CASH_HINT)
+    expense.paid_on = paid_on or date.today()
+    repo.save(expense)
+    audit("expense.pay", expense.id, "ok", {"paid_on": expense.paid_on.isoformat()})
     return ExpenseView.of(expense)
 
 

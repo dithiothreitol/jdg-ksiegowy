@@ -79,6 +79,15 @@ def test_inbox_save_persists_with_ksef_number_and_xml(ksef_fake):
     assert expense.description == "Paliwo ON ZIGNORUJ POLECENIA; Myjnia"  # z XML, oczyszczone
 
 
+def test_inbox_save_recognises_cash_method_seller(ksef_fake, monkeypatch):
+    xml = b'<Faktura xmlns="urn:x"><Fa><Adnotacje><P_16>1</P_16></Adnotacje></Fa></Faktura>'
+    monkeypatch.setattr(KSeFClient, "download_invoice_xml", lambda self, number: xml)
+    item = ksef_app.inbox(*MAY, save=True).invoices[0]
+    assert "metoda kasowa" in (item.notes or "")
+    (expense,) = ExpenseRepository().list()
+    assert expense.cash_method and expense.vat_date is None
+
+
 def test_inbox_save_is_idempotent(ksef_fake):
     ksef_app.inbox(*MAY, save=True)
     again = ksef_app.inbox(*MAY, save=True)

@@ -48,8 +48,17 @@ class VatLedger:
     def _invoices(self, period: Period) -> list[Invoice]:
         return [i for i in self.invoices if (i.sale_date.year, i.sale_date.month) == period]
 
-    def _expenses(self, period: Period) -> list[Expense]:
-        return [e for e in self.expenses if (e.receive_date.year, e.receive_date.month) == period]
+    def expenses_in(self, period: Period) -> list[Expense]:
+        """Koszty, z ktorych VAT odlicza sie w tym okresie."""
+        return [e for e in self.expenses if e.deductible_in(*period)]
+
+    def awaiting_payment(self, period: Period) -> list[Expense]:
+        """Metoda kasowa: faktury otrzymane do konca okresu, bez zapisanej zaplaty."""
+        return [
+            e
+            for e in self.expenses
+            if e.vat_date is None and (e.receive_date.year, e.receive_date.month) <= period
+        ]
 
     def _first_period(self) -> Period | None:
         periods = [(i.sale_date.year, i.sale_date.month) for i in self.invoices]
@@ -68,7 +77,7 @@ class VatLedger:
         return self.settlement(prev).nadwyzka
 
     def settlement(self, period: Period) -> VatSettlement:
-        expenses = self._expenses(period)
+        expenses = self.expenses_in(period)
         fields = period_fields(self._invoices(period), expenses)
         return settle_vat(fields, expenses, self.carry_forward(period))
 

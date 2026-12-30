@@ -35,7 +35,7 @@ class Expense(BaseModel):
     seller_country: str = "PL"
     document_number: str  # numer faktury sprzedawcy
     issue_date: date
-    receive_date: date  # data wplywu - decyduje o miesiacu JPK_V7M
+    receive_date: date  # data wplywu
     description: str = ""
     category: ExpenseCategory = ExpenseCategory.INNE
     total_net: Decimal
@@ -52,8 +52,23 @@ class Expense(BaseModel):
     file_path: str | None = None  # PDF/JPG/XML dowodu
     notes: str | None = None
     ksef_number: str | None = None  # numer KSeF (faktura zakupowa z inboxu)
+    # Sprzedawca rozlicza VAT metoda kasowa (FA(3) P_16 = 1): prawo do odliczenia powstaje
+    # dopiero z zaplata (art. 86 ust. 10 w zw. z art. 21 ust. 1 ustawy o VAT).
+    cash_method: bool = False
+    paid_on: date | None = None  # data zaplaty (istotna tylko przy metodzie kasowej)
 
     _check_ksef_number = field_validator("ksef_number")(check_ksef_number)
+
+    @property
+    def vat_date(self) -> date | None:
+        """Data decydujaca o miesiacu odliczenia (JPK_V7M); None = metoda kasowa bez zaplaty."""
+        if not self.cash_method:
+            return self.receive_date
+        return max(self.paid_on, self.receive_date) if self.paid_on else None
+
+    def deductible_in(self, year: int, month: int) -> bool:
+        day = self.vat_date
+        return day is not None and (day.year, day.month) == (year, month)
 
     @computed_field
     @property

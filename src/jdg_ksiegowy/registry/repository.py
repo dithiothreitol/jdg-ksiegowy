@@ -391,6 +391,8 @@ def _expense_to_domain(r: ExpenseRecord) -> Expense:
         file_path=r.file_path,
         notes=r.notes,
         ksef_number=r.ksef_number,
+        cash_method=r.cash_method,
+        paid_on=r.paid_on,
     )
 
 
@@ -419,11 +421,18 @@ class ExpenseRepository:
             r.file_path = expense.file_path
             r.notes = expense.notes
             r.ksef_number = expense.ksef_number
+            r.cash_method = expense.cash_method
+            r.paid_on = expense.paid_on
             s.add(r)
             s.commit()
 
+    def get(self, expense_id: str) -> Expense | None:
+        with self._session() as s:
+            r = s.get(ExpenseRecord, expense_id)
+            return _expense_to_domain(r) if r else None
+
     def list(self, *, year: int | None = None, month: int | None = None) -> list[Expense]:
-        """Koszty wg miesiaca WPLYWU (receive_date) — on decyduje o okresie odliczenia."""
+        """Koszty wg miesiaca WPLYWU (receive_date); okres odliczenia VAT: `Expense.vat_date`."""
         with self._session() as s:
             q = select(ExpenseRecord)
             if year is not None:

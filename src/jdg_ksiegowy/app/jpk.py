@@ -31,7 +31,6 @@ from jdg_ksiegowy.config import DATA_DIR, settings
 from jdg_ksiegowy.mf_gateway.auth import AuthorizationData
 from jdg_ksiegowy.mf_gateway.client import MFGatewayClient, SubmitResult
 from jdg_ksiegowy.registry.repository import (
-    ExpenseRepository,
     Filing,
     FilingRepository,
     InvoiceRepository,
@@ -68,6 +67,8 @@ class JpkBuildResult(BaseModel):
     vat_to_pay: Decimal | None = None  # P_51
     vat_surplus: Decimal | None = None  # P_62
     revenue: Decimal | None = None  # JPK_EWP: suma przychodow
+    # Metoda kasowa: koszty bez zapisanej zaplaty — ich VAT nie wszedl do odliczenia
+    awaiting_payment: list[str] = []
     xsd_valid: bool
     xsd_errors: list[str]
 
@@ -92,10 +93,11 @@ def build_v7m(
             "Uzasadnienie (P_ORDZU) dotyczy tylko korekty", hint="Dodaj --correction."
         )
     invoices = InvoiceRepository().list(year=year, month=month, by="sale_date")
-    expenses = ExpenseRepository().list(year=year, month=month)
+    ledger = VatLedger.load()
+    expenses = ledger.expenses_in((year, month))
     stem = f"JPK_V7M_{year}_{month:02d}"
     number, path = _next_correction_path(stem) if correction else (0, _jpk_dir() / f"{stem}.xml")
-    carry = VatLedger.load().carry_forward((year, month))
+    carry = ledger.carry_forward((year, month))
     with _domain_errors():
         save_jpk_v7m(
             invoices,
@@ -127,6 +129,7 @@ def build_v7m(
         vat_deductible=settlement.naliczony,
         vat_to_pay=settlement.to_pay,
         vat_surplus=settlement.nadwyzka,
+        awaiting_payment=[e.id for e in ledger.awaiting_payment((year, month))],
         xsd_valid=check.valid,
         xsd_errors=check.errors[:10],
     )

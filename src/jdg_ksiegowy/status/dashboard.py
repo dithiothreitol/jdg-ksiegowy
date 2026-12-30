@@ -166,7 +166,7 @@ class Dashboard:
 
 
 def _deductible(expenses: list[Expense], year: int, month: int) -> tuple[Decimal, Decimal]:
-    rows = [e for e in expenses if (e.receive_date.year, e.receive_date.month) == (year, month)]
+    rows = [e for e in expenses if e.deductible_in(year, month)]
     return (
         sum((e.deductible_net for e in rows), ZERO),
         sum((e.deductible_vat for e in rows), ZERO),
