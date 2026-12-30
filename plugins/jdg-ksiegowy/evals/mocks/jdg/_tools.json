@@ -504,7 +504,7 @@
     {
       "name": "expense_scan",
       "title": "jdg expense scan",
-      "description": "Odczytaj fakturę zakupu przez OCR (lokalny model, fallback Claude).",
+      "description": "Odczytaj fakturę zakupu przez OCR (model wg OCR_PROVIDER).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

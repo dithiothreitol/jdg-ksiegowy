@@ -12,6 +12,7 @@ Nie dotyka sieci — to czysta walidacja lokalnej konfiguracji.
 
 from __future__ import annotations
 
+import shutil
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -169,9 +170,18 @@ def _check_smtp(report: DoctorReport) -> None:
 def _check_ocr(report: DoctorReport) -> None:
     o = settings.ocr
     area = "ocr"
-    if o.provider not in {"auto", "ollama", "claude"}:
+    if o.provider not in {"auto", "ollama", "claude", "claude_code"}:
         report.findings.append(
-            Finding("error", area, f"OCR_PROVIDER musi być auto/ollama/claude, jest: {o.provider}")
+            Finding(
+                "error",
+                area,
+                f"OCR_PROVIDER musi być auto/ollama/claude/claude_code, jest: {o.provider}",
+            )
+        )
+        return
+    if o.provider == "claude_code" and not shutil.which("claude"):
+        report.findings.append(
+            Finding("error", area, "OCR_PROVIDER=claude_code wymaga Claude Code (`claude` w PATH)")
         )
         return
     has_claude_key = bool(settings.anthropic_api_key)

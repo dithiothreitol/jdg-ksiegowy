@@ -68,7 +68,7 @@ def scan(
     file: Annotated[Path, typer.Argument(help="Faktura PDF/JPG/PNG.")],
     save: Annotated[bool, typer.Option(help="Zapisz (domyślnie podgląd do akceptacji).")] = False,
 ) -> app.ScanResult:
-    """Odczytaj fakturę zakupu przez OCR (lokalny model, fallback Claude)."""
+    """Odczytaj fakturę zakupu przez OCR (model wg OCR_PROVIDER)."""
     return app.scan_expense(file, save=save)
 
 

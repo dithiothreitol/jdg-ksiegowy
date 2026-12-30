@@ -95,7 +95,7 @@ class SMTPConfig(BaseSettings):
 
 
 class OCRConfig(BaseSettings):
-    """Konfiguracja OCR faktur zakupu (Pixtral lokalny + Claude API fallback)."""
+    """Konfiguracja OCR faktur zakupu (Pixtral lokalny, Claude API albo Claude Code)."""
 
     model_config = SettingsConfigDict(
         env_prefix="OCR_",
@@ -104,7 +104,7 @@ class OCRConfig(BaseSettings):
         extra="ignore",
     )
 
-    provider: str = "auto"  # auto | ollama | claude
+    provider: str = "auto"  # auto | ollama | claude (klucz API) | claude_code (subskrypcja)
     ollama_url: str = "http://localhost:11434"
     ollama_model: str = "pixtral:12b"
     ollama_timeout: float = 120.0  # CPU inference moze byc wolna

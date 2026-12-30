@@ -1377,7 +1377,7 @@
     },
     {
       "confirmable": false,
-      "help": "Odczytaj fakturę zakupu przez OCR (lokalny model, fallback Claude).",
+      "help": "Odczytaj fakturę zakupu przez OCR (model wg OCR_PROVIDER).",
       "name": "expense scan",
       "output_schema": {
         "$defs": {
