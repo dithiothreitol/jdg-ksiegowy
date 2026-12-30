@@ -114,6 +114,31 @@ class TestParseBankCSV:
         assert len(rows) == 1
         assert rows[0].amount == Decimal("1230.00")
 
+    def test_parses_nest_bank_csv_with_account_header(self, tmp_path):
+        content = (
+            "Numer rachunku: 00000000000000000000000000\r\n"
+            "Liczba operacji: 2\r\n"
+            "Data księgowania,Data operacji,Rodzaj operacji,Kwota,Waluta,Dane kontrahenta,"
+            "Numer rachunku kontrahenta,Tytuł operacji,Saldo po operacji\r\n"
+            "02-05-2026,30-04-2026,Przelewy przychodzące,1230,PLN,Klient|ul. X 1,11,"
+            "Faktura nr 1/04/2026,1230\r\n"
+            '28-04-2026,28-04-2026,Przelewy wychodzące,-233.7,PLN,Biuro,22,"FV 5, VAT: 43,70",0\r\n'
+        )
+        f = tmp_path / "nest.csv"
+        f.write_text(content, encoding="utf-8")
+        rows = parse_bank_csv(f)
+        assert [(r.transaction_date, r.amount) for r in rows] == [
+            (date(2026, 4, 30), Decimal("1230")),
+            (date(2026, 4, 28), Decimal("-233.7")),
+        ]
+        assert rows[0].description == "Faktura nr 1/04/2026 (Klient|ul. X 1)"
+
+
+def test_number_without_prefix_matches_only_the_exact_invoice():
+    invoices = [_inv(n, Decimal("1230"), date(2026, 4, 30)) for n in ("1/04/2026", "11/04/2026")]
+    row = BankRow(date(2026, 4, 30), Decimal("1230"), "Faktura nr 11/04/2026")
+    assert [i.number for _, i in match_payments([row], invoices).matched] == ["11/04/2026"]
+
 
 def test_contract_invoice_number_with_hex_prefix_matches():
     """Numery faktur z kontraktow maja prefiks K + 8 znakow hex (np. Kab12cd34)."""

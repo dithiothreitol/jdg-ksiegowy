@@ -2,6 +2,12 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/), wersje: [SemVer](https://semver.org/lang/pl/).
 
+## [Nieopublikowane]
+
+### Dodane
+
+- `jdg payment import`: wyciag CSV Nest Banku; numery faktur bez prefiksu (`1/07/2026`).
+
 ## [1.0.2] — 2026-11-13
 
 ### Dodane

@@ -1398,7 +1398,7 @@
         "additionalProperties": false,
         "properties": {
           "csv_path": {
-            "description": "Wyciąg CSV z banku (mBank lub generyczny).",
+            "description": "Wyciąg CSV z banku (mBank, Nest Bank lub generyczny).",
             "format": "path",
             "title": "Csv Path",
             "type": "string"
