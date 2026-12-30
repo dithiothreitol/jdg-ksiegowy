@@ -3,6 +3,8 @@
 - Przychod miesiaca wg daty uzyskania przychodu (art. 14 ust. 1c ustawy o PIT).
 - Ryczalt: (przychod - zaplacone w miesiacu skladki spoleczne - 50% zaplaconej zdrowotnej)
   x stawka; podstawa i podatek zaokraglane do pelnych zlotych (art. 63 Ordynacji).
+  Odliczenie wyzsze niz przychod miesiaca (np. zawieszenie) przechodzi na kolejne miesiace
+  tego samego roku.
 - Zdrowotna: prog wg przychodu narastajaco od poczatku roku pomniejszonego o zaplacone
   skladki spoleczne; od miesiaca przekroczenia progu obowiazuje wyzsza skladka.
 """
@@ -85,6 +87,17 @@ def deductions_paid(payments: Iterable[TaxPayment], year: int, month: int | None
     return social + (health * HEALTH_DEDUCTIBLE_SHARE).quantize(Decimal("0.01"))
 
 
+def _monthly_deductions(
+    invoices: list[Invoice], payments: list[TaxPayment], year: int, month: int
+) -> Decimal:
+    """Odliczenie w miesiacu: zaplacone skladki z niewykorzystana reszta poprzednich miesiecy."""
+    used = available = ZERO
+    for m in range(1, month + 1):
+        available += deductions_paid(payments, year, m) - used
+        used = min(available, max(revenue(invoices, year, m), ZERO))
+    return used
+
+
 def monthly_ryczalt(
     invoices: Iterable[Invoice],
     payments: Iterable[TaxPayment],
@@ -92,7 +105,9 @@ def monthly_ryczalt(
     month: int,
     rate: Decimal,
 ) -> Ryczalt:
-    return ryczalt(revenue(invoices, year, month), deductions_paid(payments, year, month), rate)
+    invoices, payments = list(invoices), list(payments)
+    deductions = _monthly_deductions(invoices, payments, year, month)
+    return ryczalt(revenue(invoices, year, month), deductions, rate)
 
 
 @dataclass(frozen=True)

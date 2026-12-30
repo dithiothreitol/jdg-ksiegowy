@@ -2,6 +2,13 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/), wersje: [SemVer](https://semver.org/lang/pl/).
 
+## [Nieopublikowane]
+
+### Naprawione
+
+- Ryczalt miesieczny: skladki wyzsze niz przychod miesiaca (np. zaplacone w zawieszeniu) odliczaja
+  sie w kolejnych miesiacach roku, a nie dopiero w PIT-28.
+
 ## [1.0.2] — 2026-11-13
 
 ### Dodane

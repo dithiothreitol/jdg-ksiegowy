@@ -11,7 +11,7 @@ from jdg_ksiegowy.registry.repository import TaxPayment
 from jdg_ksiegowy.tax.deadlines import annual_deadlines, monthly_deadlines, next_business_day
 from jdg_ksiegowy.tax.jpk import generate_jpk_v7m
 from jdg_ksiegowy.tax.microaccount import is_valid_nrb, microaccount
-from jdg_ksiegowy.tax.obligations import monthly_contributions, ryczalt
+from jdg_ksiegowy.tax.obligations import monthly_contributions, monthly_ryczalt, ryczalt
 from jdg_ksiegowy.tax.validation import validate_jpk
 from jdg_ksiegowy.tax.zus import MissingTaxParamsError, ZUSSocialMode, params_for
 from tests.helpers import InvoiceRow
@@ -93,6 +93,18 @@ def test_social_contributions_paid_reduce_threshold_basis():
 def test_ryczalt_rounding_to_full_zloty():
     r = ryczalt(Decimal("10833.33"), Decimal("415.29"), Decimal("12"))
     assert (r.base, r.tax) == (Decimal("10418"), Decimal("1250"))  # 1250.16 -> 1250
+
+
+def test_unused_deduction_moves_to_the_next_month_with_revenue():
+    # skladka zaplacona w kwietniu, gdy dzialalnosc jest zawieszona -> odliczenie w lipcu
+    invoices = [_inv(3, "20000"), _inv(7, "1000"), _inv(8, "20000")]
+    paid = [
+        TaxPayment("zus_social", 2026, m, Decimal("1500"), date(2026, m, 20), datetime(2026, m, 15))
+        for m in (3, 4)
+    ]
+    by_month = {m: monthly_ryczalt(invoices, paid, 2026, m, Decimal("12")) for m in (3, 4, 7, 8)}
+    assert [r.deductions for r in by_month.values()] == [Decimal(d) for d in (1500, 0, 1000, 500)]
+    assert by_month[7].tax == 0
 
 
 def test_missing_year_params_is_explicit():
