@@ -373,7 +373,10 @@ def _resume(game: GameInvoice, invoice: Invoice) -> _Step:
         return _Step(game.id, "wait", game, invoice, problem=problem)
     if invoice.ksef_attempt_id and not invoice.ksef_number:
         return _Step(
-            game.id, "conflict", game, invoice,
+            game.id,
+            "conflict",
+            game,
+            invoice,
             problem="Wysyłka trwa lub wynik jest nieznany. Sprawdź `jdg ksef backfill`.",
         )
     checked = invoice.model_copy(update={"xml_sha256": sha256_hex(xml)})
@@ -584,7 +587,8 @@ def _api() -> PowiatowkaClient:
             hint="Token operatora nie może iść otwartym tekstem (http:// tylko dla localhost).",
         )
     return PowiatowkaClient(
-        config.url, config.token,
+        config.url,
+        config.token,
         contract=ReportContract(issued=config.issued_ack, failed=config.failed_ack),
     )
 
@@ -757,7 +761,9 @@ def _start_report(step: _Step) -> None:
 def _queued(step: _Step, invoice: Invoice | None = None) -> GameSyncItem:
     audit("game.queued", str(step.id), "pending", {"action": step.report_action})
     return _item(
-        step, "waiting", invoice,
+        step,
+        "waiting",
+        invoice,
         "Gra przyjęła zgłoszenie do przetworzenia (HTTP 202). Sprawdź wynik w grze "
         "przed ewentualnym ponowieniem.",
     )
@@ -813,7 +819,8 @@ def _reject(step: _Step, api: OperatorAPI) -> GameSyncItem:
         if e.status == 409:
             audit("game.failed", str(step.id), "refused", {"code": e.code})
             return _item(
-                step, "conflict",
+                step,
+                "conflict",
                 message=f"{problem} Gra odrzuciła zgłoszenie błędu (HTTP 409). "
                 "Sprawdź stan sprzedaży w grze przed ponowieniem.",
             )

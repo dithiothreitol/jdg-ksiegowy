@@ -81,9 +81,7 @@ def _init_response(ref_num: str = "REF123") -> dict:
 
 @pytest.mark.asyncio
 async def test_upload_checkpoints_precede_blob_and_finish(respx_mock, auth):
-    respx_mock.post(f"{TEST_BASE}/api/Storage/InitUploadSigned").respond(
-        200, json=_init_response()
-    )
+    respx_mock.post(f"{TEST_BASE}/api/Storage/InitUploadSigned").respond(200, json=_init_response())
     blob = respx_mock.put(BLOB_URL).respond(201)
     finish = respx_mock.post(f"{TEST_BASE}/api/Storage/FinishUpload").mock(
         side_effect=httpx.ReadTimeout("odpowiedź nie dotarła")

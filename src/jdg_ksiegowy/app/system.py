@@ -157,7 +157,9 @@ def calendar_sync(*, dry_run: bool = False, today: date | None = None) -> Calend
         raise ExternalServiceError(f"Google Calendar: {e}") from e
     if not dry_run:
         audit(
-            "calendar.sync", None, "ok",
+            "calendar.sync",
+            None,
+            "ok",
             {"created": len(result.created), "conflicts": len(result.conflicts)},
         )
     return CalendarSyncView(

@@ -194,7 +194,10 @@ def test_0006_preserves_unconfirmed_submissions(tmp_path):
     db.upgrade(engine)
     with engine.connect() as c:
         assert c.scalars(text("SELECT status FROM filings ORDER BY id")).all() == [
-            "uncertain", "uncertain", "error", "accepted"
+            "uncertain",
+            "uncertain",
+            "error",
+            "accepted",
         ]
 
 

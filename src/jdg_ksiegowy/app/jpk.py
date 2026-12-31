@@ -361,7 +361,10 @@ def _finalize(repo: FilingRepository, filing: Filing, result: SubmitResult) -> F
             upo_path = str(path)
         audit("jpk.accepted", filing.reference_number, "ok", {"form": filing.form})
         return repo.update(
-            filing.id, status="accepted", status_code=result.status_code, upo_path=upo_path,
+            filing.id,
+            status="accepted",
+            status_code=result.status_code,
+            upo_path=upo_path,
             error=None,
         )
     audit("jpk.rejected", filing.reference_number, "error", {"error": result.error})
@@ -450,8 +453,11 @@ def submit(
     try:
         uploaded = asyncio.run(
             client.upload(
-                content, auth, xml_filename=path.name,
-                on_reference=save_reference, before_finish=before_finish,
+                content,
+                auth,
+                xml_filename=path.name,
+                on_reference=save_reference,
+                before_finish=before_finish,
             )
         )
     except Exception as e:
@@ -503,9 +509,7 @@ def status(
             raise NotFoundError(f"Brak deklaracji o referencji {reference} w {client.env}")
         filings = [found]
     else:
-        filings = [
-            f for f in repo.list(form=form, year=year, month=month) if f.env == client.env
-        ]
+        filings = [f for f in repo.list(form=form, year=year, month=month) if f.env == client.env]
     out = []
     for f in filings:
         if f.status in ("submitted", "uncertain") and f.reference_number:
