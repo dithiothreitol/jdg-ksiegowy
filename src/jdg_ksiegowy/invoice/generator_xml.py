@@ -6,6 +6,7 @@ Generacja przez SDK gwarantuje zgodnosc z XSD i semantyka MF.
 
 from __future__ import annotations
 
+from hashlib import sha256
 from pathlib import Path
 
 from ksef2.fa3 import InvoiceBuilder, SaleCategory
@@ -161,6 +162,37 @@ def _correction_xml(correction: Invoice) -> str:
     cor = _apply_rows(cor, correction.items, correction.buyer)
     cor = _apply_payment(cor, correction)
     return cor.done().to_xml()
+
+
+def content_digest(xml: bytes) -> str:
+    """Porównanie z nowo wygenerowanym FA(3) pomija wyłącznie czas wygenerowania."""
+    root = etree.fromstring(xml)
+    timestamp = root.find("{*}Naglowek/{*}DataWytworzeniaFa")
+    if timestamp is not None:
+        timestamp.text = ""
+    return sha256(etree.tostring(root)).hexdigest()
+
+
+def read_verified_xml(inv: Invoice) -> bytes:
+    """Wysyłka i QR korzystają z tych samych sprawdzonych bajtów."""
+    if not inv.xml_path or not Path(inv.xml_path).is_file():
+        raise FileNotFoundError(f"Brak pliku XML FA(3) faktury {inv.number}")
+    xml = Path(inv.xml_path).read_bytes()
+    if inv.xml_sha256 and sha256(xml).hexdigest() != inv.xml_sha256:
+        raise ValueError(f"Plik XML faktury {inv.number} zmienił się po zapisie.")
+    try:
+        root = etree.fromstring(xml)
+        if root.findtext(".//{*}P_2") != inv.number:
+            raise ValueError(f"Plik {inv.xml_path} nie zawiera faktury {inv.number} (P_2)")
+        if root.findtext("{*}Podmiot1/{*}DaneIdentyfikacyjne/{*}NIP") != settings.seller.nip:
+            raise ValueError(f"NIP sprzedawcy w XML faktury {inv.number} jest inny.")
+        if not inv.xml_sha256 or inv.external_id:
+            expected = generate_invoice_xml(inv).encode("utf-8")
+            if content_digest(xml) != content_digest(expected):
+                raise ValueError(f"XML faktury {inv.number} różni się od danych rejestru.")
+    except etree.XMLSyntaxError as e:
+        raise ValueError(f"Nie można zweryfikować XML faktury {inv.number}.") from e
+    return xml
 
 
 def save_invoice_xml(invoice: Invoice, output_path: Path) -> Path:

@@ -66,6 +66,13 @@ class ExternalServiceError(AppError):
     retryable = True
 
 
+class SubmissionUnknownError(ExternalServiceError):
+    """Wywołanie mogło dojść do skutku. Ponowienie wymaga uzgodnienia stanu."""
+
+    code = "SUBMISSION_UNKNOWN"
+    retryable = False
+
+
 class ConfirmationRequiredError(AppError):
     """Czynnosc nieodwracalna: zwracamy podsumowanie i token do potwierdzenia."""
 

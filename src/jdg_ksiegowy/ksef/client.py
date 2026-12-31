@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import calendar
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Literal
@@ -63,6 +63,8 @@ class KSeFResult:
     upo: bytes | None = None
     error: str | None = None
     rejected: bool = False  # KSeF odrzucil tresc — po poprawce fakture mozna wyslac ponownie
+    not_sent: bool = False  # błąd przed wywołaniem send_invoice w SDK
+    duplicate: bool = False
 
 
 def _download_upo(submission: InvoiceSubmission) -> bytes | None:
@@ -102,7 +104,9 @@ class KSeFClient:
                 self._authed = client.authentication.with_token(ksef_token=self.token, nip=self.nip)
         return self._authed
 
-    def send_invoice(self, xml_content: str) -> KSeFResult:
+    def send_invoice(
+        self, xml_content: str, *, on_reference: Callable[[str], None] | None = None
+    ) -> KSeFResult:
         """Wyslij fakture FA(3), poczekaj na nadanie numeru KSeF i pobierz UPO.
 
         Po przyjeciu wysylki wynik zawsze niesie numer referencyjny — rowniez gdy KSeF nie
@@ -111,21 +115,36 @@ class KSeFClient:
         from ksef2 import FormSchema, KSeFException, KSeFInvoiceRejectedError
 
         reference: str | None = None
+        attempted = False
         try:
             authed = self._authenticated_client()
             with authed.online_session(form_code=FormSchema.FA3) as session:
+                attempted = True
                 submission = session.send_invoice(xml_content.encode("utf-8"))
                 reference = submission.reference_number
+                if reference and on_reference:
+                    on_reference(reference)
                 status = submission.wait(timeout=_SUBMIT_TIMEOUT_SEC)
                 upo = _download_upo(submission)
         except KSeFInvoiceRejectedError as e:
             logger.error("KSeF odrzucił fakturę: %s", e)
             return KSeFResult(
-                success=False, env=self.env, reference_number=reference, rejected=True, error=str(e)
+                success=False,
+                env=self.env,
+                reference_number=reference,
+                rejected=True,
+                duplicate=e.invoice_status_code == 440,
+                error=str(e),
             )
         except KSeFException as e:  # blad API/sieci albo przekroczony czas przetwarzania
             logger.error("Błąd wysyłki do KSeF: %s", e)
-            return KSeFResult(success=False, env=self.env, reference_number=reference, error=str(e))
+            return KSeFResult(
+                success=False,
+                env=self.env,
+                reference_number=reference,
+                error=str(e),
+                not_sent=not attempted,
+            )
 
         if not status.ksef_number:
             return KSeFResult(

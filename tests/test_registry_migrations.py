@@ -161,12 +161,49 @@ def test_v02_codes_in_fa3_become_item_vat_codes(tmp_path, monkeypatch):
     ]
 
 
+def test_0005_preserves_legacy_references_without_assuming_env(tmp_path):
+    engine = _engine(tmp_path)
+    _create_v02_schema(engine)
+    db.upgrade(engine, revision="0004")
+    db.upgrade(engine)
+    with engine.connect() as c:
+        row = c.execute(
+            text("SELECT ksef_reference, ksef_env, source_sha256, xml_sha256 FROM invoices")
+        ).one()
+        assert tuple(row) == ("20260531-EE-REF", None, None, None)
+
+
+def test_0006_preserves_unconfirmed_submissions(tmp_path):
+    engine = _engine(tmp_path)
+    db.upgrade(engine, revision="0005")
+    with engine.begin() as c:
+        for state, error in [
+            ("submitting", None),
+            ("error", "finish_failed: timeout"),
+            ("error", "encrypt_failed: bad input"),
+            ("accepted", None),
+        ]:
+            c.execute(
+                text(
+                    "INSERT INTO filings (form, year, purpose, file_path, sha256, env, "
+                    "status, error, created_at) VALUES ('JPK_EWP',2026,1,'file','digest',"
+                    "'test',:status,:error,CURRENT_TIMESTAMP)"
+                ),
+                {"status": state, "error": error},
+            )
+    db.upgrade(engine)
+    with engine.connect() as c:
+        assert c.scalars(text("SELECT status FROM filings ORDER BY id")).all() == [
+            "uncertain", "uncertain", "error", "accepted"
+        ]
+
+
 def test_migration_is_idempotent(tmp_path):
     engine = _engine(tmp_path)
     db.upgrade(engine)
     db.upgrade(engine)  # drugie wywolanie nic nie robi
     with engine.connect() as c:
-        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0004"
+        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0006"
 
 
 def test_external_id_is_unique_and_payment_method_defaults_to_transfer(isolated_db):

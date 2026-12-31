@@ -162,6 +162,10 @@ class Invoice(BaseModel):
     payment_method: PaymentMethod = "bank_transfer"
     docx_path: str | None = None
     xml_path: str | None = None
+    xml_sha256: str | None = None
+    source_sha256: str | None = None
+    ksef_env: str | None = None
+    ksef_attempt_id: str | None = None
     notes: str | None = None
     # Identyfikator faktury w systemie zrodlowym, np. "powiatowka:<uuid>" — unikalny w rejestrze,
     # wiec ta sama sprzedaz nie zostanie wystawiona drugi raz.

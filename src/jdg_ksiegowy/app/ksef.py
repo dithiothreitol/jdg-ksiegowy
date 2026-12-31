@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
-from pathlib import Path
 from typing import ClassVar, Literal
 
 import httpx
@@ -20,16 +19,22 @@ from jdg_ksiegowy.app.errors import (
     ExternalServiceError,
     InvalidInputError,
     NotFoundError,
+    SubmissionUnknownError,
 )
 from jdg_ksiegowy.app.invoices import get_invoice, refresh_visualization
 from jdg_ksiegowy.config import DATA_DIR
 from jdg_ksiegowy.expenses.ksef_mapper import metadata_to_expense, needs_manual_review
 from jdg_ksiegowy.expenses.models import ExpenseCategory
 from jdg_ksiegowy.expenses.ocr import clean_text
+from jdg_ksiegowy.invoice.generator_xml import content_digest, read_verified_xml
 from jdg_ksiegowy.invoice.models import Invoice, InvoiceKind
 from jdg_ksiegowy.ksef.backfill import backfill_ksef_numbers
 from jdg_ksiegowy.ksef.client import KSeFClient
-from jdg_ksiegowy.registry.repository import ExpenseRepository, InvoiceRepository
+from jdg_ksiegowy.registry.repository import (
+    ExpenseRepository,
+    InvoiceRepository,
+    SubmissionConflictError,
+)
 
 
 def configured_client() -> KSeFClient:
@@ -54,21 +59,31 @@ class KsefSendResult(BaseModel):
     note: str | None = None
 
 
+def verified_xml(inv: Invoice) -> bytes:
+    try:
+        return read_verified_xml(inv)
+    except FileNotFoundError as e:
+        raise NotFoundError(str(e)) from e
+    except (ValueError, OSError) as e:
+        raise ConflictError(str(e)) from e
+
+
 def _sendable(number: str) -> tuple[Invoice, bytes]:
     """Faktura z rejestru jeszcze niewyslana do KSeF i jej plik XML FA(3)."""
     inv = get_invoice(number)
+    if inv.ksef_attempt_id:
+        raise ConflictError(
+            f"Wysyłka {number} trwa lub czeka na uzgodnienie w KSeF ({inv.ksef_env}).",
+            hint="Sprawdź `jdg ksef backfill`. Brak dopasowania nie potwierdza odrzucenia.",
+            details={"attempt": inv.ksef_attempt_id, "reference": inv.ksef_reference},
+        )
     if inv.ksef_number or inv.ksef_reference:
         sent_as = inv.ksef_number or inv.ksef_reference
         raise ConflictError(
             f"Faktura {number} została już wysłana do KSeF ({sent_as})",
             hint="KSeF nadałby kolejny numer tej samej fakturze. Błędy poprawia się korektą.",
         )
-    if not inv.xml_path or not Path(inv.xml_path).exists():
-        raise NotFoundError(f"Brak pliku XML FA(3) faktury {number}")
-    xml = Path(inv.xml_path).read_bytes()
-    if etree.fromstring(xml).findtext(".//{*}P_2") != number:
-        raise ConflictError(f"Plik {inv.xml_path} nie zawiera faktury {number} (P_2)")
-    return inv, xml
+    return inv, verified_xml(inv)
 
 
 def send_invoice(number: str, *, confirm: str | None = None) -> KsefSendResult:
@@ -91,35 +106,81 @@ def send_invoice(number: str, *, confirm: str | None = None) -> KsefSendResult:
         },
         confirm=confirm,
     )
-    return _transmit(client, number, xml)
+    return _transmit(client, inv, xml)
 
 
-def send_approved(number: str, client: KSeFClient) -> KsefSendResult:
+def send_approved(approved: Invoice, client: KSeFClient, *, content: str) -> KsefSendResult:
     """Wysylka w ramach czynnosci, ktora juz zatwierdzil czlowiek — bez osobnego tokena.
 
     Tylko dla przypadkow uzycia z wlasnym dwufazowym potwierdzeniem obejmujacym te fakture
     (`jdg game sync`: zgoda na cala partie). Kontrole, zapis numeru KSeF, UPO i dziennik —
     jak w `send_invoice`.
     """
-    _, xml = _sendable(number)
-    return _transmit(client, number, xml)
+    current, xml = _sendable(approved.number)
+    if (
+        current.id != approved.id
+        or sha256_hex(xml) != approved.xml_sha256
+        or content_digest(xml) != content
+    ):
+        raise ConflictError(f"Dokument {approved.number} różni się od zatwierdzonego.")
+    return _transmit(client, current, xml)
 
 
-def _transmit(client: KSeFClient, number: str, xml: bytes) -> KsefSendResult:
-    result = client.send_invoice(xml.decode("utf-8"))
-    if result.rejected:
+def _transmit(client: KSeFClient, invoice: Invoice, xml: bytes) -> KsefSendResult:
+    number = invoice.number
+    content = xml.decode("utf-8")
+    repo = InvoiceRepository()
+    try:
+        attempt = repo.claim_ksef(number, invoice.id, client.env, sha256_hex(xml))
+    except SubmissionConflictError as e:
+        raise ConflictError(str(e)) from e
+
+    def save_reference(reference: str) -> None:
+        repo.record_ksef_reference(number, attempt, reference)
+
+    unknown = SubmissionUnknownError(
+        f"Nie potwierdzono wyniku wysyłki {number}. Ponowienie jest zablokowane.",
+        hint="Sprawdź `jdg ksef backfill` i stan w KSeF.",
+        details={"attempt": attempt, "env": client.env},
+    )
+    try:
+        result = client.send_invoice(content, on_reference=save_reference)
+    except Exception as e:
+        audit("ksef.send", number, "pending", unknown.details)
+        raise unknown from e
+    if result.duplicate:
+        audit("ksef.send", number, "pending", {**unknown.details, "duplicate": True})
+        raise SubmissionUnknownError(
+            f"KSeF zgłosił duplikat {number}. Sprawdź oryginał przez `jdg ksef backfill`.",
+            details=unknown.details,
+        )
+    if result.rejected or result.not_sent:
+        repo.release_ksef(number, attempt)
         audit("ksef.send", number, "error", {"env": client.env, "error": result.error})
+    if result.not_sent:
+        raise ExternalServiceError(f"Nie rozpoczęto wysyłki {number}: {result.error}")
+    if result.rejected:
         raise InvalidInputError(
             f"KSeF odrzucił fakturę {number}: {result.error}",
             hint="Popraw dane faktury (np. NIP, stawki) i wyślij ponownie.",
         )
-    if not result.ksef_number and result.reference_number:
-        return _accepted_without_number(number, client.env, result.reference_number, result.error)
-    if not result.ksef_number:
-        audit("ksef.send", number, "error", {"env": client.env, "error": result.error})
-        raise ExternalServiceError(
-            f"Wysyłka faktury {number} do KSeF nie powiodła się: {result.error}"
+    if not result.ksef_number and not result.reference_number:
+        audit("ksef.send", number, "pending", unknown.details)
+        raise unknown
+    try:
+        repo.mark_sent_ksef(
+            number,
+            attempt=attempt,
+            env=client.env,
+            reference=result.reference_number or "",
+            ksef_number=result.ksef_number,
+            acquired_at=result.acquired_at,
         )
+    except Exception as e:
+        raise unknown from e
+    if not result.ksef_number:
+        assert result.reference_number
+        return _accepted_without_number(number, client.env, result.reference_number, result.error)
 
     upo_path = None
     if result.upo:
@@ -127,17 +188,10 @@ def _transmit(client: KSeFClient, number: str, xml: bytes) -> KsefSendResult:
         upo.parent.mkdir(parents=True, exist_ok=True)
         upo.write_bytes(result.upo)
         upo_path = str(upo)
-    repo = InvoiceRepository()
-    repo.mark_sent_ksef(
-        number,
-        reference=result.reference_number or "",
-        ksef_number=result.ksef_number,
-        acquired_at=result.acquired_at,
-        upo_path=upo_path,
-    )
+        repo.save_ksef_upo_path(number, upo_path)
     sent = repo.get(number)
     if sent is not None:
-        refresh_visualization(sent, client.env)  # DOCX z numerem KSeF i kodem QR
+        refresh_visualization(sent, client.env, xml=xml)  # QR z przesłanych bajtów
     audit("ksef.send", number, "ok", {"env": client.env, "ksef_number": result.ksef_number})
     return KsefSendResult(
         number=number,
@@ -168,7 +222,6 @@ def _accepted_without_number(
     number: str, env: str, reference: str, error: str | None
 ) -> KsefSendResult:
     """KSeF przyjal wysylke bez numeru (jeszcze): zapisz referencje, zablokuj ponowienie."""
-    InvoiceRepository().mark_sent_ksef(number, reference=reference, ksef_number=None)
     audit("ksef.send", number, "pending", {"env": env, "reference": reference, "error": error})
     return KsefSendResult(
         number=number,
@@ -329,6 +382,7 @@ class BackfillView(BaseModel):
     applied: bool
     matched: list[BackfillItem]
     missing: list[str]
+    conflicts: dict[str, str]
 
 
 def backfill(*, apply: bool = False, today: date | None = None) -> BackfillView:
@@ -347,4 +401,5 @@ def backfill(*, apply: bool = False, today: date | None = None) -> BackfillView:
         applied=result.applied,
         matched=[BackfillItem(**vars(m)) for m in result.matched],
         missing=result.missing,
+        conflicts=result.conflicts,
     )

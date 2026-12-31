@@ -231,8 +231,24 @@ dedicated "JDG Podatki" calendar. One-time OAuth setup:
    python3 -m jdg_ksiegowy.calendar.auth_setup
    ```
    This stores a refresh token in `data/gcal_token.json` — afterwards the sync runs headless.
-4. Test: `jdg calendar sync --dry-run`, then without `--dry-run`.
+4. Run `jdg calendar sync --dry-run`. If `calendar_missing` is true, the preview lists the
+   events that the first sync would create in a new calendar. Inspect `conflicts`.
+   Each entry lists the reminder key,
+   the number of local reminders and the available Google event IDs. Duplicate reminders,
+   duplicate events or missing event IDs block changes for that key. Resolve them manually
+   and repeat the preview. Run `jdg calendar sync` to apply the unambiguous changes.
    The daily cron in `CRON.md` keeps it in sync.
+
+An explicit `GCAL_CALENDAR_ID` takes precedence over the saved ID and the calendar name.
+It leaves the saved ID unchanged. Without an explicit ID, JDG uses the saved binding, or
+searches by name on first use. Multiple matching calendars, an unreadable binding or
+loss of access to the saved calendar stop the sync with `CONFLICT`. Check the Google account
+and permissions, then set the correct ID and run another preview.
+
+Use the same `GCAL_STATE_PATH` for all writers on the host. The default is
+`data/gcal_state.json` under the JDG home directory. The adjacent `.lock` file stays on
+disk and the operating system releases the lock when the process exits. Leave the file
+in place. Separate machines with independent state files still need one shared schedule.
 
 ---
 

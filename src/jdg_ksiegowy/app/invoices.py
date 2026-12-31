@@ -7,8 +7,10 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import ClassVar, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 
 from jdg_ksiegowy.app.audit import audit
 from jdg_ksiegowy.app.confirm import require_confirmation, sha256_hex
@@ -21,7 +23,7 @@ from jdg_ksiegowy.app.errors import (
 )
 from jdg_ksiegowy.config import DATA_DIR, settings
 from jdg_ksiegowy.invoice.generator_docx import generate_invoice_docx
-from jdg_ksiegowy.invoice.generator_xml import save_invoice_xml
+from jdg_ksiegowy.invoice.generator_xml import generate_invoice_xml
 from jdg_ksiegowy.invoice.mailer import send_invoice_email
 from jdg_ksiegowy.invoice.models import Buyer, Invoice, InvoiceKind, InvoiceStatus, LineItem
 from jdg_ksiegowy.invoice.pdf import PDFConversionError, docx_to_pdf
@@ -146,29 +148,47 @@ class IssueInvoiceInput(BaseModel):
 
 
 def _documents(invoice: Invoice) -> Invoice:
-    """Wizualizacja DOCX (z QR po nadaniu numeru KSeF) i XML FA(3) w data/faktury/RRRR/MM."""
-    folder = DATA_DIR / "faktury" / str(invoice.issue_date.year) / f"{invoice.issue_date.month:02d}"
+    """Osobny katalog na wpis, również przy ponownym użyciu numeru po awarii."""
+    folder = DATA_DIR / "faktury" / invoice.issue_date.strftime("%Y/%m") / str(UUID(invoice.id))
     stem = f"faktura_{invoice.number.replace('/', '_')}"
-    xml = save_invoice_xml(invoice, folder / f"{stem}.xml")
-    docx = generate_invoice_docx(invoice, folder / f"{stem}.docx")
-    return invoice.model_copy(update={"docx_path": str(docx), "xml_path": str(xml)})
+    xml, docx = folder / f"{stem}.xml", folder / f"{stem}.docx"
+    content = generate_invoice_xml(invoice).encode("utf-8")
+    folder.mkdir(parents=True, exist_ok=False)
+    try:
+        xml.write_bytes(content)
+        generate_invoice_docx(invoice, docx)
+    except Exception:
+        xml.unlink(missing_ok=True)
+        docx.unlink(missing_ok=True)
+        folder.rmdir()
+        raise
+    return invoice.model_copy(
+        update={"docx_path": str(docx), "xml_path": str(xml), "xml_sha256": sha256_hex(content)}
+    )
 
 
 def store_new(invoice: Invoice) -> Invoice:
     """Zapisz nowa fakture lub korekte: dokumenty + rejestr + dziennik."""
-    stored = _documents(invoice)
-    InvoiceRepository().save(stored)
+    try:
+        stored = InvoiceRepository().insert_new(invoice, _documents)
+    except IntegrityError as e:
+        if "UNIQUE constraint failed: invoices." not in str(e.orig):
+            raise
+        raise ConflictError(
+            f"Numer {invoice.number} lub identyfikator faktury jest już zajęty.",
+            hint="Sprawdź rejestr i przygotuj ponownie podsumowanie.",
+        ) from e
     audit(f"invoice.{invoice.kind.value.lower()}", invoice.number, "ok",
           {"net": str(invoice.total_net), "buyer": invoice.buyer.name})  # fmt: skip
     return stored
 
 
-def refresh_visualization(invoice: Invoice, env: str) -> Invoice:
+def refresh_visualization(invoice: Invoice, env: str, *, xml: bytes | None = None) -> Invoice:
     """Po nadaniu numeru KSeF: DOCX z numerem i kodem QR weryfikacji (XML bez zmian)."""
     if not invoice.ksef_number or not invoice.xml_path or not invoice.docx_path:
         return invoice
     url = verification_url(
-        settings.seller.nip, invoice.issue_date, Path(invoice.xml_path).read_bytes(), env
+        settings.seller.nip, invoice.issue_date, xml or Path(invoice.xml_path).read_bytes(), env
     )
     generate_invoice_docx(invoice, Path(invoice.docx_path), qr_url=url)
     return invoice

@@ -47,7 +47,7 @@ Accounting SaaS (wFirma, inFakt, Fakturownia) charges 50&ndash;150 PLN/month to 
 You: "Wystaw fakture Acme Sp. z o.o., NIP 1234567890, 10500 netto, kwiecien 2026"
 
 Agent: Faktura A1/04/2026 wygenerowana:
-       - DOCX: data/faktury/2026/04/faktura_A1_04_2026.docx
+       - DOCX: data/faktury/2026/04/<invoice-uuid>/faktura_A1_04_2026.docx
        - KSeF: wyslana, numer: KSeF-2026-04-00001234
        - Netto: 10 500,00 PLN | VAT 23%: 2 415,00 PLN | Brutto: 12 915,00 PLN
 
@@ -272,14 +272,17 @@ them to KSeF and reports the invoice number, KSeF number and verification QR bac
 which renders the PDF and e-mails the buyer. Set `POWIATOWKA_URL` and `POWIATOWKA_TOKEN`, then:
 
 ```bash
-jdg game pending                    # preview: planned numbers, amounts, what cannot be issued
-jdg game sync                       # summary of the whole batch + token (sends nothing)
+jdg game pending                    # preview the fetched batch (the game records the pull)
+jdg game sync                       # refresh the batch and get a token, no invoice submission
 jdg game sync --confirm <token>     # issue, KSeF, report to the game (per-invoice result)
 jdg game summary --month 2026-10    # sales without invoices + refunds, for manual booking
 ```
 
-Re-running `sync` never issues the same sale twice (the game invoice id is stored with the jdg
-invoice); it only finishes what is missing. Amounts that net-based VAT cannot reproduce (e.g.
+Within the same registry, `sync` uses the game invoice ID to resume an existing invoice.
+The game selects up to 100 records before filtering corrections that need an issued original.
+An empty preview can therefore coexist with a backlog in the operator panel.
+After HTTP 202 or a lost response, check the result in the game before authorizing a retry.
+Amounts that net-based VAT cannot reproduce (e.g.
 899,00 zł) are reported back to the game as failed and have to be invoiced by hand. Details and
 limits: [docs/powiatowka.md](docs/powiatowka.md).
 
@@ -331,6 +334,7 @@ All business data is in `.env` (never hardcoded). See [`.env.example`](.env.exam
 | `MF_*` | For JPK submit | *dane autoryzujace* &mdash; see [INSTALL.md](INSTALL.md) |
 | `POWIATOWKA_URL` | For `jdg game` | `https://powiatowka.com` (https only; http just for localhost) |
 | `POWIATOWKA_TOKEN` | For `jdg game` | Operator token from the game (sent as `Authorization: Bearer`) |
+| `POWIATOWKA_ISSUED_ACK`, `POWIATOWKA_FAILED_ACK` | Optional, per endpoint | Default `json` requires HTTP 200 with `{"ok":true}`. Enable `json_or_204` only if an empty 204 confirms completion. [Response handling and retries](docs/powiatowka.md#potwierdzenia-api-gry) |
 
 ---
 

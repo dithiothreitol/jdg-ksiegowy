@@ -61,7 +61,7 @@ def test_issue_and_send_two_phase_over_mcp(isolated_db, monkeypatch):
     monkeypatch.setattr(settings.ksef, "nip", "1234567890")
     sent: list[str] = []
 
-    def fake_send(self, xml_content):
+    def fake_send(self, xml_content, *, on_reference=None):
         sent.append(xml_content)
         return KSeFResult(
             success=True, env="test", reference_number="REF", ksef_number=KSEF, upo=b"<UPO/>"

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -66,6 +67,7 @@ class SubmitResult:
     status_code: int | None = None
     error: str | None = None
     pending: bool = False  # przyjety do przetwarzania, status jeszcze nieostateczny
+    not_submitted: bool = False  # zakończono przed wywołaniem FinishUpload
 
 
 @dataclass
@@ -162,7 +164,13 @@ class MFGatewayClient:
         return await self.wait_for_status(uploaded.reference_number, poll_interval, timeout_sec)
 
     async def upload(
-        self, xml: str, auth: AuthorizationData, xml_filename: str = "jpk.xml"
+        self,
+        xml: str,
+        auth: AuthorizationData,
+        xml_filename: str = "jpk.xml",
+        *,
+        on_reference: Callable[[str], None] | None = None,
+        before_finish: Callable[[str], None] | None = None,
     ) -> SubmitResult:
         """encrypt -> InitUploadSigned -> PUT blob -> FinishUpload; zwraca numer referencyjny.
 
@@ -173,17 +181,20 @@ class MFGatewayClient:
             payload = self._encrypt(xml, xml_filename)
             init_body = self._build_init_upload_body(payload, auth, xml_filename)
         except Exception as e:
-            return SubmitResult(success=False, error=f"encrypt_failed: {e}")
+            return SubmitResult(success=False, error=f"encrypt_failed: {e}", not_submitted=True)
 
         async with httpx.AsyncClient(base_url=self.base_url, timeout=self.timeout) as http:
             try:
                 ref_num, targets = await self._init_upload(http, init_body)
             except Exception as e:
-                return SubmitResult(success=False, error=f"init_failed: {e}")
+                return SubmitResult(success=False, error=f"init_failed: {e}", not_submitted=True)
 
+            if on_reference:
+                on_reference(ref_num)
             if not targets:
                 return SubmitResult(
                     success=False,
+                    not_submitted=True,
                     reference_number=ref_num,
                     error="init_returned_no_upload_targets",
                 )
@@ -194,10 +205,13 @@ class MFGatewayClient:
             except Exception as e:
                 return SubmitResult(
                     success=False,
+                    not_submitted=True,
                     reference_number=ref_num,
                     error=f"upload_failed: {e}",
                 )
 
+            if before_finish:
+                before_finish(ref_num)
             try:
                 await self._finish_upload(http, ref_num, [t.blob_name for t in targets])
             except Exception as e:

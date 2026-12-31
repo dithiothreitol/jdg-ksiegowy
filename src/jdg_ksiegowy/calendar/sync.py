@@ -8,11 +8,15 @@ ze stanem kalendarza: tworzymy brakujace, aktualizujemy zmienione, usuwamy osier
 
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 
-from jdg_ksiegowy.calendar.gcal import KEY_PROP, GCalClient
+from pydantic import BaseModel
+
+from jdg_ksiegowy.calendar.gcal import KEY_PROP, MANAGED_FLAG, GCalClient, GCalError
+from jdg_ksiegowy.calendar.guard import calendar_writer
 from jdg_ksiegowy.status.dashboard import Dashboard, Reminder, ReminderLevel
 
 
@@ -24,6 +28,12 @@ class DesiredEvent:
     description: str
 
 
+class CalendarConflict(BaseModel):
+    key: str
+    reminder_count: int
+    event_ids: list[str]
+
+
 @dataclass
 class SyncResult:
     created: list[str] = field(default_factory=list)
@@ -31,6 +41,8 @@ class SyncResult:
     deleted: list[str] = field(default_factory=list)
     unchanged: list[str] = field(default_factory=list)
     dry_run: bool = False
+    conflicts: list[CalendarConflict] = field(default_factory=list)
+    calendar_missing: bool = False
 
 
 def _fmt_amount(amount: Decimal | None) -> str:
@@ -78,29 +90,55 @@ def sync_reminders(
     client: GCalClient | None = None,
 ) -> SyncResult:
     """Uzgodnij terminy z kalendarzem. `client` wstrzykiwalny (testy)."""
+    client = client or GCalClient()
+    if dry_run:
+        return _reconcile(client, today, dry_run=True)
+    with calendar_writer():
+        return _reconcile(client, today, dry_run=False)
+
+
+def _reconcile(client: GCalClient, today: date | None, *, dry_run: bool) -> SyncResult:
     snap = Dashboard(today=today).snapshot()
     desired = reminders_to_events(snap.reminders)
-    client = client or GCalClient()
-    result = SyncResult(dry_run=dry_run)
-
     cal_id = client.ensure_calendar(create=not dry_run)
-    by_key: dict[str, dict] = {}
-    for ev in client.list_managed_events(cal_id):
-        k = ev.get("extendedProperties", {}).get("private", {}).get(KEY_PROP)
-        if k:
-            by_key[k] = ev
-    desired_keys = {d.key for d in desired}
+    if not cal_id and not dry_run:
+        raise GCalError("Google nie zwrócił identyfikatora kalendarza.")
+    result = SyncResult(dry_run=dry_run, calendar_missing=cal_id is None)
+    by_key: dict[str, list[dict]] = defaultdict(list)
+    events = client.list_managed_events(cal_id) if cal_id is not None else []
+    for ev in events:
+        props = (ev.get("extendedProperties") or {}).get("private") or {}
+        key = props.get(KEY_PROP)
+        if props.get(MANAGED_FLAG) == "1" and isinstance(key, str) and key:
+            by_key[key].append(ev)
+
+    # Najpierw porównaj obie strony. Nie wybieraj rekordu na podstawie kolejności API.
+    counts = Counter(d.key for d in desired)
+    blocked = set()
+    for key in sorted(counts.keys() | by_key.keys()):
+        group = by_key.get(key, [])
+        if counts[key] > 1 or len(group) > 1 or any(not ev.get("id") for ev in group):
+            blocked.add(key)
+            result.conflicts.append(
+                CalendarConflict(
+                    key=key,
+                    reminder_count=counts[key],
+                    event_ids=sorted(ev["id"] for ev in group if ev.get("id")),
+                )
+            )
 
     for d in desired:
-        existing = by_key.get(d.key)
+        if d.key in blocked:
+            continue
+        existing = by_key[d.key][0] if d.key in by_key else None
         if existing is None:
-            if not dry_run:
+            if not dry_run and cal_id is not None:
                 client.upsert_event(
                     cal_id, key=d.key, summary=d.summary, day=d.day, description=d.description
                 )
             result.created.append(d.key)
         elif _needs_update(existing, d):
-            if not dry_run:
+            if not dry_run and cal_id is not None:
                 client.upsert_event(
                     cal_id,
                     key=d.key,
@@ -113,10 +151,10 @@ def sync_reminders(
         else:
             result.unchanged.append(d.key)
 
-    for key, ev in by_key.items():
-        if key not in desired_keys:
-            if not dry_run:
-                client.delete_event(cal_id, ev["id"])
+    for key, group in by_key.items():
+        if key not in counts and key not in blocked:
+            if not dry_run and cal_id is not None:
+                client.delete_event(cal_id, group[0]["id"])
             result.deleted.append(key)
 
     return result

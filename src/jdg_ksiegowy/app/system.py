@@ -17,8 +17,14 @@ from cryptography.fernet import Fernet, InvalidToken
 from pydantic import BaseModel
 
 from jdg_ksiegowy.app.audit import audit
-from jdg_ksiegowy.app.errors import ConfigMissingError, ExternalServiceError, InvalidInputError
+from jdg_ksiegowy.app.errors import (
+    ConfigMissingError,
+    ConflictError,
+    ExternalServiceError,
+    InvalidInputError,
+)
 from jdg_ksiegowy.app.invoices import InvoiceView
+from jdg_ksiegowy.calendar.sync import CalendarConflict
 from jdg_ksiegowy.config import DATA_DIR, ENV_FILE, JDG_HOME, settings
 from jdg_ksiegowy.doctor import run_doctor
 from jdg_ksiegowy.registry.db import init_db
@@ -116,10 +122,12 @@ def doctor() -> DoctorView:
 
 class CalendarSyncView(BaseModel):
     dry_run: bool
+    calendar_missing: bool
     created: list[str]
     updated: list[str]
     deleted: list[str]
     unchanged: list[str]
+    conflicts: list[CalendarConflict]
 
 
 def calendar_sync(*, dry_run: bool = False, today: date | None = None) -> CalendarSyncView:
@@ -131,7 +139,7 @@ def calendar_sync(*, dry_run: bool = False, today: date | None = None) -> Calend
                 "`uv run python -m jdg_ksiegowy.calendar.auth_setup`."
             ),
         )
-    from jdg_ksiegowy.calendar.gcal import GCalError
+    from jdg_ksiegowy.calendar.gcal import GCalConflictError, GCalError
     from jdg_ksiegowy.calendar.sync import sync_reminders
 
     errors: tuple[type[Exception], ...] = (GCalError,)
@@ -143,16 +151,23 @@ def calendar_sync(*, dry_run: bool = False, today: date | None = None) -> Calend
         pass
     try:
         result = sync_reminders(today=today, dry_run=dry_run)
+    except GCalConflictError as e:
+        raise ConflictError(str(e)) from e
     except errors as e:
         raise ExternalServiceError(f"Google Calendar: {e}") from e
     if not dry_run:
-        audit("calendar.sync", None, "ok", {"created": len(result.created)})
+        audit(
+            "calendar.sync", None, "ok",
+            {"created": len(result.created), "conflicts": len(result.conflicts)},
+        )
     return CalendarSyncView(
         dry_run=result.dry_run,
+        calendar_missing=result.calendar_missing,
         created=result.created,
         updated=result.updated,
         deleted=result.deleted,
         unchanged=result.unchanged,
+        conflicts=result.conflicts,
     )
 
 

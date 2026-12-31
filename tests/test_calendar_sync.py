@@ -2,6 +2,9 @@
 
 from datetime import date
 from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
 
 from jdg_ksiegowy.calendar.sync import (
     SyncResult,
@@ -9,9 +12,15 @@ from jdg_ksiegowy.calendar.sync import (
     reminders_to_events,
     sync_reminders,
 )
+from jdg_ksiegowy.config import settings
 from jdg_ksiegowy.status.dashboard import Dashboard, Reminder, ReminderLevel
 
 TODAY = date(2026, 6, 7)  # poprzedni miesiac = maj -> klucze *-2026-05
+
+
+@pytest.fixture(autouse=True)
+def local_calendar_state(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings.calendar, "state_path", str(tmp_path / "calendar.json"))
 
 
 class FakeGCal:
@@ -177,4 +186,63 @@ def test_vat_reminder_has_amount(isolated_db):
 
 def test_sync_result_default_lists():
     r = SyncResult()
-    assert r.created == [] and r.dry_run is False
+    assert r.created == [] and r.dry_run is False and r.conflicts == []
+
+
+@pytest.mark.parametrize("ids", [("a", "b"), ("b", "a")])
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("active", [True, False])
+def test_duplicate_events_are_reported_without_changes(isolated_db, ids, dry_run, active):
+    key = "vat_jpk-2026-05" if active else "unused"
+    events = [_event(key, "old", "2026-01-01", event_id) for event_id in ids]
+    events.append(_event("orphan", "old", "2026-01-01", "remove"))
+    fake = FakeGCal(events)
+    result = sync_reminders(today=TODAY, client=fake, dry_run=dry_run)
+    (conflict,) = result.conflicts
+    assert conflict.key == key and conflict.event_ids == ["a", "b"]
+    assert conflict.reminder_count == int(active)
+    assert key not in result.created + result.updated + result.deleted + result.unchanged
+    assert result.deleted == ["orphan"] and len(result.created) == 3 - int(active)
+    assert fake.deleted == ([] if dry_run else ["remove"])
+    assert fake.created == ([] if dry_run else result.created)
+    assert not fake.updated
+
+
+@pytest.mark.parametrize("with_event", [True, False])
+def test_duplicate_reminders_never_create_or_replace_events(monkeypatch, with_event):
+    item = Reminder("X", TODAY, None, ReminderLevel.INFO, 0, key="x")
+    monkeypatch.setattr(Dashboard, "snapshot", lambda self: SimpleNamespace(reminders=[item, item]))
+    fake = FakeGCal([_event("x", "old", "2026-01-01", "keep")] if with_event else [])
+    result = sync_reminders(today=TODAY, client=fake)
+    (conflict,) = result.conflicts
+    assert conflict.reminder_count == 2 and conflict.event_ids == (["keep"] if with_event else [])
+    assert not fake.deleted and not fake.updated and not fake.created
+
+
+def test_missing_event_id_blocks_replacement_and_deletion(isolated_db):
+    events = [_event(key, "old", "2026-01-01", "x") for key in ("vat_jpk-2026-05", "orphan")]
+    for event in events:
+        del event["id"]
+    fake = FakeGCal(events)
+    result = sync_reminders(today=TODAY, client=fake)
+    assert [(c.key, c.reminder_count, c.event_ids) for c in result.conflicts] == [
+        ("orphan", 0, []),
+        ("vat_jpk-2026-05", 1, []),
+    ]
+    assert "vat_jpk-2026-05" not in fake.created
+    assert not fake.deleted and not fake.updated
+
+
+def test_calendar_conflicts_in_app_output(isolated_db, monkeypatch):
+    from jdg_ksiegowy.app import system
+    from jdg_ksiegowy.calendar import sync
+
+    unmanaged = _event("private", "ordinary", "2026-01-01", "manual")
+    del unmanaged["extendedProperties"]["private"]["jdg_managed"]
+    fake = FakeGCal([unmanaged] + [_event("x", "old", "2026-01-01", i) for i in ("1", "2")])
+    monkeypatch.setattr(sync, "GCalClient", lambda: fake)
+    monkeypatch.setattr(system.settings.calendar, "enabled", True)
+    monkeypatch.setattr(system.settings.calendar, "credentials_path", "fake.json")
+    data = system.calendar_sync(today=TODAY, dry_run=True).model_dump(mode="json")
+    assert data["conflicts"] == [{"key": "x", "reminder_count": 0, "event_ids": ["1", "2"]}]
+    assert data["deleted"] == []

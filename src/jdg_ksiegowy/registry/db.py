@@ -80,6 +80,10 @@ class InvoiceRecord(Base):
     payment_method: Mapped[str] = mapped_column(String, default="bank_transfer")  # | card
     docx_path: Mapped[str | None] = mapped_column(String)
     xml_path: Mapped[str | None] = mapped_column(String)
+    xml_sha256: Mapped[str | None] = mapped_column(String)
+    source_sha256: Mapped[str | None] = mapped_column(String)
+    ksef_env: Mapped[str | None] = mapped_column(String)
+    ksef_attempt_id: Mapped[str | None] = mapped_column(String)
     notes: Mapped[str | None] = mapped_column(Text)
     # Identyfikator w systemie zrodlowym (np. "powiatowka:<uuid>") — klucz idempotencji integracji.
     external_id: Mapped[str | None] = mapped_column(String, unique=True, index=True)
@@ -199,7 +203,8 @@ class FilingRecord(Base):
     file_path: Mapped[str] = mapped_column(String)
     sha256: Mapped[str] = mapped_column(String)
     env: Mapped[str] = mapped_column(String)  # test | prod
-    status: Mapped[str] = mapped_column(String)  # prepared|submitted|accepted|rejected|error
+    # submitting | uncertain | submitted | accepted | rejected | error
+    status: Mapped[str] = mapped_column(String)
     reference_number: Mapped[str | None] = mapped_column(String, index=True)
     status_code: Mapped[int | None]
     upo_path: Mapped[str | None] = mapped_column(String)

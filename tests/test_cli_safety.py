@@ -52,7 +52,7 @@ def no_network():
 def sent(monkeypatch) -> list[str]:
     calls: list[str] = []
 
-    def fake_send(self, xml_content):
+    def fake_send(self, xml_content, *, on_reference=None):
         calls.append(xml_content)
         return KSeFResult(
             success=True,
@@ -136,7 +136,7 @@ def test_ksef_send_with_token_sends_once_and_records(sent):
 
 
 def test_token_bound_to_file_content(sent):
-    """Zmiana pliku po pokazaniu podsumowania uniewaznia token."""
+    """Zmiana pliku blokuje wysyłkę nawet po ponownym wywołaniu bez tokena."""
     number = _issue()
     _, prepared = jdg("ksef", "send", number)
     token = prepared["error"]["details"]["token"]
@@ -144,8 +144,10 @@ def test_token_bound_to_file_content(sent):
     xml = Path(shown["data"]["xml_path"])
     xml.write_text(xml.read_text(encoding="utf-8").replace("Usluga", "Inna usluga"), "utf-8")
 
-    code, _ = jdg("ksef", "send", number, "--confirm", token)
-    assert code == ExitCode.CONFIRMATION and sent == []
+    for args in [("--confirm", token), ()]:
+        code, result = jdg("ksef", "send", number, *args)
+        assert code == ExitCode.DOMAIN and result["error"]["code"] == "CONFLICT"
+    assert sent == []
 
 
 def test_token_bound_to_environment(sent, monkeypatch):
@@ -375,7 +377,7 @@ def test_status_today_default_works():
 def _send_returning(monkeypatch, result: KSeFResult) -> list[str]:
     calls: list[str] = []
 
-    def fake_send(self, xml_content):
+    def fake_send(self, xml_content, *, on_reference=None):
         calls.append(xml_content)
         return result
 

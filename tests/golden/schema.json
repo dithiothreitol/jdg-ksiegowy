@@ -229,7 +229,46 @@
       "help": "Uzgodnij terminy podatkowe z kalendarzem Google 'JDG Podatki'.",
       "name": "calendar sync",
       "output_schema": {
+        "$defs": {
+          "CalendarConflict": {
+            "properties": {
+              "event_ids": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Event Ids",
+                "type": "array"
+              },
+              "key": {
+                "title": "Key",
+                "type": "string"
+              },
+              "reminder_count": {
+                "title": "Reminder Count",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "key",
+              "reminder_count",
+              "event_ids"
+            ],
+            "title": "CalendarConflict",
+            "type": "object"
+          }
+        },
         "properties": {
+          "calendar_missing": {
+            "title": "Calendar Missing",
+            "type": "boolean"
+          },
+          "conflicts": {
+            "items": {
+              "$ref": "#/$defs/CalendarConflict"
+            },
+            "title": "Conflicts",
+            "type": "array"
+          },
           "created": {
             "items": {
               "type": "string"
@@ -265,10 +304,12 @@
         },
         "required": [
           "dry_run",
+          "calendar_missing",
           "created",
           "updated",
           "deleted",
-          "unchanged"
+          "unchanged",
+          "conflicts"
         ],
         "title": "CalendarSyncView",
         "type": "object"
@@ -4391,6 +4432,13 @@
             "title": "Applied",
             "type": "boolean"
           },
+          "conflicts": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Conflicts",
+            "type": "object"
+          },
           "env": {
             "title": "Env",
             "type": "string"
@@ -4414,7 +4462,8 @@
           "env",
           "applied",
           "matched",
-          "missing"
+          "missing",
+          "conflicts"
         ],
         "title": "BackfillView",
         "type": "object"

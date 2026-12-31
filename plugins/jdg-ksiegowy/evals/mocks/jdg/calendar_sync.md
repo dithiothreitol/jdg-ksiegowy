@@ -1,8 +1,12 @@
 {
   "ok": true,
   "data": {
-    "created": 0,
-    "updated": 0,
-    "deleted": 0
+    "dry_run": true,
+    "calendar_missing": false,
+    "created": [],
+    "updated": [],
+    "deleted": [],
+    "unchanged": [],
+    "conflicts": []
   }
 }

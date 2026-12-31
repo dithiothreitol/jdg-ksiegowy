@@ -20,7 +20,6 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
-from pathlib import Path
 from typing import Any, ClassVar, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -29,26 +28,28 @@ from lxml import etree
 from pydantic import BaseModel, Field, ValidationError
 
 from jdg_ksiegowy.app import ksef as ksef_app
-from jdg_ksiegowy.app.audit import audit, logged
+from jdg_ksiegowy.app.audit import audit, last_detail, last_id, start_attempt
 from jdg_ksiegowy.app.confirm import require_confirmation, sha256_hex
 from jdg_ksiegowy.app.errors import (
     AppError,
     ConfigMissingError,
+    ConflictError,
     ExternalServiceError,
-    NotFoundError,
 )
 from jdg_ksiegowy.app.invoices import CORRECTION_PREFIX, correction_of, get_invoice, store_new
 from jdg_ksiegowy.config import settings
-from jdg_ksiegowy.invoice.generator_xml import generate_invoice_xml
+from jdg_ksiegowy.invoice.generator_xml import content_digest, generate_invoice_xml
 from jdg_ksiegowy.invoice.models import Invoice, InvoiceKind, InvoiceStatus
 from jdg_ksiegowy.ksef.client import KSeFClient
 from jdg_ksiegowy.ksef.qr import qr_svg, verification_url
 from jdg_ksiegowy.powiatowka.client import (
     GameInvoice,
     IssuedReport,
+    OperatorAPI,
     PowiatowkaClient,
     PowiatowkaError,
 )
+from jdg_ksiegowy.powiatowka.contract import ReportContract, ReportStatus
 from jdg_ksiegowy.powiatowka.mapping import (
     ZERO,
     NotIssuableError,
@@ -85,14 +86,15 @@ SALE_SPLIT = (
     "art. 106e ust. 7–8 ustawy o VAT)."
 )
 WAIT_FOR_NUMBER = (
-    "KSeF przyjął fakturę {number}, numer KSeF jeszcze nienadany — po `jdg ksef backfill "
-    "--apply` uruchom ponownie `jdg game sync`, który zgłosi ją w grze."
+    "Zapisano referencję wysyłki {number}. Sprawdź `jdg ksef backfill`. "
+    "Po uzgodnieniu numeru KSeF uruchom ponownie `jdg game sync`."
 )
 PENDING_NOTE = (
+    "Gra zapisuje czas pobrania. Wybiera do 100 pozycji przed odfiltrowaniem korekt "
+    "czekających na oryginał. Wynik może obejmować tylko część kolejki. "
     "`jdg game sync` (po potwierdzeniu podsumowania) wystawi `issue` (numer planowany — "
-    "ostateczny nadaje zapis), wyśle do KSeF `send`, zgłosi w grze `report` i odeśle grze "
-    "przyczynę `fail`. `wait`: czeka na numer KSeF. `conflict`: gra odrzuciła zgłoszenie — "
-    "popraw ręcznie w jdg i KSeF."
+    "zmiana wymaga nowej zgody), wyśle do KSeF `send`, zgłosi w grze `report` i odeśle grze "
+    "przyczynę `fail`. `wait`: czeka na numer KSeF. `conflict`: sprawdź przyczynę w `problem`."
 )
 SUMMARY_NOTE = (
     "Sprzedaży bez faktur ani zwrotów jdg nie księguje jeszcze w JPK_V7M — ujmij je w ewidencji "
@@ -100,10 +102,10 @@ SUMMARY_NOTE = (
     "Faktury z gry wystawione przez `jdg game sync` są w rejestrze i trafiają do JPK."
 )
 SYNC_NOTES: dict[Outcome, str] = {
-    "waiting": "Faktury bez numeru KSeF: `jdg ksef backfill --apply`, potem `jdg game sync`.",
-    "conflict": "Konflikty z grą wymagają ręcznej korekty w jdg i KSeF; jdg ich nie ponawia.",
-    "error": "Błąd jednej faktury nie wstrzymał pozostałych; `jdg game sync` dokończy brakujące "
-    "kroki bez ponownego wystawiania.",
+    "waiting": "Sprawdź przyczynę oczekiwania w komunikacie każdej faktury.",
+    "conflict": "Sprawdź przyczyny konfliktów przed ponowieniem synchronizacji.",
+    "error": "Sprawdź błędy poszczególnych faktur. Przy nieznanym wyniku wysyłki do KSeF "
+    "najpierw sprawdź `jdg ksef backfill`.",
 }
 
 
@@ -241,25 +243,67 @@ class _PostponedError(Exception):
 class _Step:
     """Faktura z gry i czynnosc, ktora wykona faza druga `sync`."""
 
-    id: UUID
+    id: UUID | None
     action: Action
     game: GameInvoice | None  # None: faktura z API nie przeszla walidacji
     invoice: Invoice | None = None  # planowana (issue) albo z rejestru jdg
     problem: str | None = None
     warnings: list[str] = field(default_factory=list)
+    content: str = ""
+    previous_report: int | None = None
+
+    @property
+    def report_action(self) -> str:
+        return "game.post.failed" if self.action == "fail" else "game.post.issued"
 
     def fingerprint(self) -> dict[str, Any]:
         """Co dokladnie zrobi faza druga — wchodzi do skrotu tokenu zgody."""
         if self.invoice is None:
-            return {"id": str(self.id), "action": self.action, "problem": self.problem}
+            return {
+                "id": str(self.id),
+                "action": self.action,
+                "problem": self.problem,
+                "source": _source_digest(self.game) if self.game else None,
+            }
         invoice = self.invoice.model_dump(mode="json", exclude={"id", "docx_path", "xml_path"})
-        return {"id": str(self.id), "action": self.action, "invoice": invoice}
+        return {"id": str(self.id), "action": self.action, "invoice": invoice, "xml": self.content}
+
+
+def _source_digest(game: GameInvoice) -> str:
+    data = game.model_dump(mode="json", exclude={"requested_at": True, "buyer": {"vat_active"}})
+    data["source"] = settings.powiatowka.url.rstrip("/")
+    return sha256_hex(json.dumps(data, sort_keys=True).encode())
+
+
+def _raw_id(item: Any) -> UUID | None:
+    try:
+        return UUID(str(item["id"]))
+    except (TypeError, KeyError, ValueError):
+        return None
 
 
 def _plan(raw: list[Any], today: date) -> list[_Step]:
     repo = InvoiceRepository()
     taken: Counter[InvoiceKind] = Counter()  # numery zaplanowane w tej partii, per seria
-    return [_plan_one(item, repo, taken, today) for item in raw]
+    counts = Counter(_raw_id(item) for item in raw)
+    steps = []
+    for pos, item in enumerate(raw, 1):
+        key = _raw_id(item)
+        if key is None:
+            steps.append(_Step(None, "conflict", None, problem=f"Pozycja {pos} bez poprawnego id."))
+        elif counts[key] > 1:
+            steps.append(_Step(key, "conflict", None, problem="Powtórzone id w partii."))
+        else:
+            step = _plan_one(item, repo, taken, today)
+            if step.action in ACTING:
+                step.previous_report = last_id(step.report_action, str(key))
+                if step.previous_report is not None:
+                    step.warnings.append(
+                        "Ponowienie zgłoszenia. Sprawdź w grze wynik poprzedniej próby "
+                        "przed zatwierdzeniem."
+                    )
+            steps.append(step)
+    return steps
 
 
 def _plan_one(raw: Any, repo: InvoiceRepository, taken: Counter[InvoiceKind], today: date) -> _Step:
@@ -271,36 +315,70 @@ def _plan_one(raw: Any, repo: InvoiceRepository, taken: Counter[InvoiceKind], to
     if stored is not None:
         return _resume(game, stored)
     try:
-        invoice = _prepare(game, repo, taken, today)
+        invoice, content = _prepare(game, repo, taken, today)
     except NotIssuableError as e:
         return _Step(game.id, "fail", game, problem=str(e))
     except _PostponedError as e:
         return _Step(game.id, "wait", game, problem=str(e))
-    return _Step(game.id, "issue", game, invoice, warnings=_warnings(game, invoice))
+    except ConflictError as e:
+        return _Step(game.id, "conflict", game, problem=str(e))
+    return _Step(
+        game.id, "issue", game, invoice, warnings=_warnings(game, invoice), content=content
+    )
 
 
 def _invalid(raw: Any, error: ValidationError) -> _Step:
-    """Faktura z API niezgodna z kontraktem: odrzucamy ja, jesli ma identyfikator."""
-    try:
-        invoice_id = UUID(str(raw["id"]))
-    except (TypeError, KeyError, ValueError):
-        raise ExternalServiceError("API gry zwróciło fakturę bez poprawnego `id`") from error
+    """Zmiana schematu nie jest podstawą do odrzucenia sprzedaży w grze."""
     first = error.errors()[0]
     where = ".".join(str(part) for part in first["loc"])
     problem = f"Nieprawidłowe dane faktury w API gry ({where}): {first['msg']}."
-    return _Step(invoice_id, "fail", None, problem=problem)
+    return _Step(_raw_id(raw), "conflict", None, problem=problem)
+
+
+def _check_source(game: GameInvoice, invoice: Invoice) -> None:
+    if invoice.source_sha256:
+        if invoice.source_sha256 != _source_digest(game):
+            raise ConflictError("Zmieniono źródło lub dane sprzedaży po zapisie faktury.")
+        return
+    if invoice.kind is InvoiceKind.KOR or game.kind != "invoice" or game.currency != "PLN":
+        raise ConflictError("Brak danych do potwierdzenia źródła. Sprawdź fakturę ręcznie.")
+    expected = _sale(game, invoice.number, invoice.issue_date)
+    if (
+        expected.buyer != invoice.buyer
+        or expected.items != invoice.items
+        or expected.sale_date != invoice.sale_date
+        or expected.paid_at != invoice.paid_at
+    ):
+        raise ConflictError("Dane z gry różnią się od zapisanej faktury.")
 
 
 def _resume(game: GameInvoice, invoice: Invoice) -> _Step:
     """Faktura juz w rejestrze jdg (poprzedni przebieg): tylko brakujace kroki."""
-    if invoice.ksef_number and logged(CONFLICT, invoice.number):
-        return _Step(game.id, "conflict", game, invoice, problem=_conflict(invoice))
     if invoice.ksef_number:
-        return _Step(game.id, "report", game, invoice)
-    if invoice.ksef_reference:
+        refusal = last_detail(CONFLICT, invoice.number)
+        if refusal is not None:
+            return _Step(
+                game.id, "conflict", game, invoice, problem=_conflict(invoice, refusal.get("code"))
+            )
+    try:
+        _check_source(game, invoice)
+        sent = invoice.ksef_number or invoice.ksef_reference or invoice.ksef_attempt_id
+        if sent and invoice.ksef_env != settings.ksef.env:
+            raise ConflictError("Inne lub nieznane środowisko wysyłki do KSeF. Sprawdź rejestr.")
+        xml = ksef_app.verified_xml(invoice)
+    except (AppError, OSError, ValueError) as e:
+        return _Step(game.id, "conflict", game, invoice, problem=str(e))
+    if invoice.ksef_reference and not invoice.ksef_number:
         problem = WAIT_FOR_NUMBER.format(number=invoice.number)
         return _Step(game.id, "wait", game, invoice, problem=problem)
-    return _Step(game.id, "send", game, invoice)
+    if invoice.ksef_attempt_id and not invoice.ksef_number:
+        return _Step(
+            game.id, "conflict", game, invoice,
+            problem="Wysyłka trwa lub wynik jest nieznany. Sprawdź `jdg ksef backfill`.",
+        )
+    checked = invoice.model_copy(update={"xml_sha256": sha256_hex(xml)})
+    action: Action = "report" if invoice.ksef_number else "send"
+    return _Step(game.id, action, game, checked, content=content_digest(xml))
 
 
 def _next_number(repo: InvoiceRepository, kind: InvoiceKind, on: date, skip: int = 0) -> str:
@@ -312,7 +390,7 @@ def _next_number(repo: InvoiceRepository, kind: InvoiceKind, on: date, skip: int
 
 def _prepare(
     game: GameInvoice, repo: InvoiceRepository, taken: Counter[InvoiceKind], today: date
-) -> Invoice:
+) -> tuple[Invoice, str]:
     if game.currency != "PLN":
         raise NotIssuableError(f"Waluta {game.currency}: z gry jdg wystawia tylko faktury w PLN.")
     kind = InvoiceKind.KOR if game.kind == "correction" else InvoiceKind.VAT
@@ -321,9 +399,9 @@ def _prepare(
         invoice = _correction(game, repo, number, today)
     else:
         invoice = _sale(game, number, today)
-    _check_xml(invoice)
+    content = _check_xml(invoice)
     taken[kind] += 1  # numer zajety dopiero, gdy faktura przeszla wszystkie kontrole
-    return invoice
+    return invoice.model_copy(update={"source_sha256": _source_digest(game)}), content
 
 
 def _local(moment: datetime) -> datetime:
@@ -383,6 +461,14 @@ def _correction(game: GameInvoice, repo: InvoiceRepository, number: str, today: 
         raise NotIssuableError(f"{ref.number} to korekta — koryguje się fakturę pierwotną.")
     if not original.ksef_number:
         raise _PostponedError(f"Faktura korygowana {ref.number} nie ma jeszcze numeru KSeF.")
+    if original.ksef_env != settings.ksef.env:
+        raise ConflictError("Sprawdź środowisko KSeF faktury korygowanej.")
+    if (
+        buyer_of(game.buyer) != original.buyer
+        or (ref.ksef_number and ref.ksef_number != original.ksef_number)
+        or ref.issue_date != original.issue_date
+    ):
+        raise ConflictError("Dane korekty różnią się od faktury korygowanej.")
     before = gross_by_key(original, *repo.corrections_of(original.number))
     before_total = sum(before.values(), ZERO)
     if before_total != pln(ref.before.gross):
@@ -424,7 +510,7 @@ def _correction(game: GameInvoice, repo: InvoiceRepository, number: str, today: 
     )
 
 
-def _check_xml(invoice: Invoice) -> None:
+def _check_xml(invoice: Invoice) -> str:
     """XML FA(3) w pamieci: walidacja XSD (ksef2) i brutto P_15 rowne kwocie z gry."""
     try:
         xml = generate_invoice_xml(invoice)
@@ -433,6 +519,7 @@ def _check_xml(invoice: Invoice) -> None:
     p15 = Decimal(etree.fromstring(xml.encode()).findtext(".//{*}P_15") or "0")
     if p15 != invoice.total_gross:  # jdg zaokragla VAT polowkowo do parzystej, FA(3) w gore
         raise NotIssuableError(ROUNDING.format(xml=zl(p15), gross=zl(invoice.total_gross)))
+    return content_digest(xml.encode())
 
 
 def _warnings(game: GameInvoice, invoice: Invoice) -> list[str]:
@@ -458,7 +545,10 @@ def _warnings(game: GameInvoice, invoice: Invoice) -> list[str]:
 
 def _jpk_filed(on: date) -> bool:
     filings = FilingRepository().list(form="JPK_V7M", year=on.year, month=on.month)
-    return any(f.env == settings.mf.env and f.status in ("submitted", "accepted") for f in filings)
+    return any(
+        f.env == settings.mf.env and f.status in ("uncertain", "submitted", "accepted")
+        for f in filings
+    )
 
 
 # --- odczyt i podglad ------------------------------------------------------------------------
@@ -493,7 +583,10 @@ def _api() -> PowiatowkaClient:
             "POWIATOWKA_URL musi zaczynać się od https://",
             hint="Token operatora nie może iść otwartym tekstem (http:// tylko dla localhost).",
         )
-    return PowiatowkaClient(config.url, config.token)
+    return PowiatowkaClient(
+        config.url, config.token,
+        contract=ReportContract(issued=config.issued_ack, failed=config.failed_ack),
+    )
 
 
 def _api_error(error: PowiatowkaError) -> AppError:
@@ -504,7 +597,7 @@ def _api_error(error: PowiatowkaError) -> AppError:
     return ExternalServiceError(str(error), hint="Sprawdź POWIATOWKA_URL i dostępność gry.")
 
 
-def _fetch(api: PowiatowkaClient) -> list[Any]:
+def _fetch(api: OperatorAPI) -> list[Any]:
     try:
         return api.pending_invoices()
     except PowiatowkaError as e:
@@ -515,14 +608,14 @@ def _view(step: _Step) -> GameInvoiceView:
     game, invoice = step.game, step.invoice
     corrects = game.corrects.number if game and game.corrects else None
     return GameInvoiceView(
-        id=str(step.id),
+        id=str(step.id or ""),
         kind=game.kind if game else None,
         action=step.action,
         number=invoice.number if invoice else None,
         corrects=corrects,
-        buyer=game.buyer.name if game else None,
-        buyer_nip=game.buyer.nip if game else None,
-        gross=pln(game.gross) if game else None,
+        buyer=invoice.buyer.name if invoice else (game.buyer.name if game else None),
+        buyer_nip=(invoice.buyer.nip or None) if invoice else (game.buyer.nip if game else None),
+        gross=invoice.total_gross if invoice else (pln(game.gross) if game else None),
         sale_date=game.sale_date if game else None,
         requested_at=_local(game.requested_at).date() if game and game.requested_at else None,
         ksef_number=invoice.ksef_number if invoice else None,
@@ -532,7 +625,7 @@ def _view(step: _Step) -> GameInvoiceView:
 
 
 def pending() -> GamePendingView:
-    """Faktury zatwierdzone w grze i to, co zrobi z nimi `sync` — bez zmian w rejestrze i grze."""
+    """Podgląd bez wystawiania faktur. Gra odnotowuje pobranie kolejki."""
     _require_seller()
     with _api() as api:
         steps = _plan(_fetch(api), date.today())
@@ -556,28 +649,29 @@ def pending() -> GamePendingView:
 # --- wykonanie (faza druga) --------------------------------------------------------------------
 
 
-def _buyer_label(game: GameInvoice | None) -> str:
-    if game is None:
+def _buyer_label(step: _Step) -> str:
+    source = step.invoice or step.game
+    if source is None:
         return "nabywca nieznany"
-    nip = game.buyer.nip
-    return f"{game.buyer.name} ({f'NIP {nip}' if nip else 'osoba prywatna'})"
+    nip = source.buyer.nip
+    return f"{source.buyer.name} ({f'NIP {nip}' if nip else 'osoba prywatna'})"
 
 
 def _describe(step: _Step) -> str:
     """Jedna linia panelu zgody: numer, nabywca, kwota i ewentualna przyczyna lub uwagi."""
     invoice, game = step.invoice, step.game
-    head = str(step.id)
+    head = str(step.id or "brak id")
     if invoice is not None:
         head = invoice.number
         if invoice.corrected_number:
             head += f" (korekta {invoice.corrected_number})"
     gross = invoice.total_gross if invoice else (pln(game.gross) if game else None)
-    text = f"{head}: {_buyer_label(game)}" + (f", {zl(gross)} zł" if gross is not None else "")
-    notes = [step.problem] if step.problem else step.warnings
+    text = f"{head}: {_buyer_label(step)}" + (f", {zl(gross)} zł" if gross is not None else "")
+    notes = ([step.problem] if step.problem else []) + step.warnings
     return f"{text} — {' '.join(notes)}" if notes else text
 
 
-def _summary(steps: list[_Step], env: str) -> dict[str, Any]:
+def _summary(steps: list[_Step], env: str, contract: ReportContract) -> dict[str, Any]:
     groups: dict[str, Action] = {
         "do_wystawienia": "issue",
         "do_wyslania_ksef": "send",
@@ -586,7 +680,10 @@ def _summary(steps: list[_Step], env: str) -> dict[str, Any]:
         "czeka_na_numer_ksef": "wait",
         "konflikt_z_gra": "conflict",
     }
-    summary: dict[str, Any] = {"gra": settings.powiatowka.url}
+    summary: dict[str, Any] = {
+        "gra": settings.powiatowka.url,
+        "potwierdzenia": {"issued": contract.issued, "failed": contract.failed},
+    }
     for key, action in groups.items():
         lines = [_describe(step) for step in steps if step.action == action]
         if lines:
@@ -601,9 +698,18 @@ def _summary(steps: list[_Step], env: str) -> dict[str, Any]:
     return summary
 
 
-def _digest(steps: list[_Step]) -> str:
+def _digest(steps: list[_Step], contract: ReportContract) -> str:
     """Skrot partii: inna lista faktur, numery albo kwoty — inny token zgody."""
-    payload = json.dumps([step.fingerprint() for step in steps], sort_keys=True)
+    payload = json.dumps(
+        {
+            "issued": contract.issued,
+            "failed": contract.failed,
+            "steps": [
+                {**step.fingerprint(), "previous_report": step.previous_report} for step in steps
+            ],
+        },
+        sort_keys=True,
+    )
     return sha256_hex(payload.encode())
 
 
@@ -612,37 +718,61 @@ def _item(
 ) -> GameSyncItem:
     game = step.game
     return GameSyncItem(
-        id=str(step.id),
+        id=str(step.id or ""),
         outcome=outcome,
         number=invoice.number if invoice else None,
-        buyer=game.buyer.name if game else None,
+        buyer=invoice.buyer.name if invoice else (game.buyer.name if game else None),
         gross=invoice.total_gross if invoice else (pln(game.gross) if game else None),
         ksef_number=invoice.ksef_number if invoice else None,
         message=message,
     )
 
 
-def _conflict(invoice: Invoice) -> str:
+def _conflict(invoice: Invoice, code: str | None) -> str:
+    reason = "Gra zgłosiła konflikt (HTTP 409)."
+    if code == "invoice_number":
+        reason = "Numer faktury jest już przypisany w grze do innego dokumentu."
+    elif code == "invoice_conflict":
+        reason = "Stan faktury w grze nie pozwala na przyjęcie zgłoszenia."
     return (
-        f"Gra odrzuciła zgłoszenie faktury {invoice.number} (KSeF {invoice.ksef_number}): "
-        "sprzedaż w grze zmieniono lub anulowano po pobraniu faktury. Popraw to ręcznie w jdg "
-        "i KSeF (np. korektą) — jdg nie ponawia tego zgłoszenia."
+        f"{invoice.number} (KSeF {invoice.ksef_number}). {reason} "
+        "Porównaj ręcznie identyfikator sprzedaży i numery w obu rejestrach. "
+        "JDG nie ponawia tego zgłoszenia."
     )
 
 
 def _store(planned: Invoice) -> Invoice:
-    """Zapis pod kolejnym wolnym numerem serii — bez luki, gdy wczesniejsza faktura wypadla."""
+    """Nie zastępuj zatwierdzonego numeru po awarii lub równoległym zapisie."""
     number = _next_number(InvoiceRepository(), planned.kind, planned.issue_date)
-    return store_new(planned.model_copy(update={"number": number}))
+    if number != planned.number:
+        raise ConflictError("Zmieniła się numeracja. Przygotuj ponownie podsumowanie partii.")
+    return store_new(planned)
+
+
+def _start_report(step: _Step) -> None:
+    if not start_attempt(step.report_action, str(step.id), step.previous_report):
+        raise ConflictError("Zgłoszenie już podjęto. Sprawdź jego wynik w grze.")
+
+
+def _queued(step: _Step, invoice: Invoice | None = None) -> GameSyncItem:
+    audit("game.queued", str(step.id), "pending", {"action": step.report_action})
+    return _item(
+        step, "waiting", invoice,
+        "Gra przyjęła zgłoszenie do przetworzenia (HTTP 202). Sprawdź wynik w grze "
+        "przed ewentualnym ponowieniem.",
+    )
 
 
 def _report(
-    step: _Step, invoice: Invoice, api: PowiatowkaClient, env: str, outcome: Outcome
+    step: _Step, invoice: Invoice, api: OperatorAPI, env: str, outcome: Outcome
 ) -> GameSyncItem:
     """Zgloszenie w grze: numer jdg, numer KSeF i kod QR weryfikacji (KOD I)."""
-    if not invoice.xml_path or not Path(invoice.xml_path).exists():
-        raise NotFoundError(f"Brak pliku XML FA(3) faktury {invoice.number}")
-    xml = Path(invoice.xml_path).read_bytes()
+    assert step.id is not None
+    if invoice.ksef_env != env:
+        raise ConflictError("Niezgodne lub nieznane środowisko KSeF.")
+    xml = ksef_app.verified_xml(invoice)
+    if content_digest(xml) != step.content:
+        raise ConflictError("XML zmienił się po zatwierdzeniu.")
     url = verification_url(settings.seller.nip, invoice.issue_date, xml, env)
     report = IssuedReport(
         number=invoice.number,
@@ -651,36 +781,50 @@ def _report(
         qr_url=url,
         qr_svg=qr_svg(url),
     )
+    _start_report(step)
     try:
-        api.report_issued(step.id, report)
+        status = api.report_issued(step.id, report)
     except PowiatowkaError as e:
         if e.status != 409:
             raise
-        audit(CONFLICT, invoice.number, "refused", {"id": str(step.id), "error": str(e)})
-        return _item(step, "conflict", invoice, _conflict(invoice))
+        audit(CONFLICT, invoice.number, "refused", {"id": str(step.id), "code": e.code})
+        return _item(step, "conflict", invoice, _conflict(invoice, e.code))
+    if status == ReportStatus.QUEUED:
+        return _queued(step, invoice)
     audit("game.issued", invoice.number, "ok", {"id": str(step.id), "ksef": invoice.ksef_number})
     return _item(step, outcome, invoice)
 
 
-def _send(step: _Step, invoice: Invoice, api: PowiatowkaClient, client: KSeFClient) -> GameSyncItem:
-    result = ksef_app.send_approved(invoice.number, client)
+def _send(step: _Step, invoice: Invoice, api: OperatorAPI, client: KSeFClient) -> GameSyncItem:
+    result = ksef_app.send_approved(invoice, client, content=step.content)
     if result.pending:
         return _item(step, "waiting", invoice, WAIT_FOR_NUMBER.format(number=invoice.number))
     return _report(step, get_invoice(invoice.number), api, client.env, "issued")
 
 
-def _reject(step: _Step, api: PowiatowkaClient) -> GameSyncItem:
+def _reject(step: _Step, api: OperatorAPI) -> GameSyncItem:
     """Faktura, ktorej jdg nie wystawi: przyczyna trafia do operatora gry."""
+    assert step.id is not None
     problem = step.problem or "Nieznana przyczyna."
+    _start_report(step)
     try:
-        api.report_failed(step.id, problem)
+        status = api.report_failed(step.id, problem)
     except PowiatowkaError as e:
+        if e.status == 409:
+            audit("game.failed", str(step.id), "refused", {"code": e.code})
+            return _item(
+                step, "conflict",
+                message=f"{problem} Gra odrzuciła zgłoszenie błędu (HTTP 409). "
+                "Sprawdź stan sprzedaży w grze przed ponowieniem.",
+            )
         return _item(step, "error", message=f"{problem} (zgłoszenie w grze nieudane: {e})")
+    if status == ReportStatus.QUEUED:
+        return _queued(step)
     audit("game.failed", str(step.id), "ok", {"error": problem})
     return _item(step, "failed", message=problem)
 
 
-def _run(step: _Step, api: PowiatowkaClient, client: KSeFClient) -> GameSyncItem:
+def _run(step: _Step, api: OperatorAPI, client: KSeFClient) -> GameSyncItem:
     if step.action == "fail":
         return _reject(step, api)
     if step.action == "wait":
@@ -694,9 +838,13 @@ def _run(step: _Step, api: PowiatowkaClient, client: KSeFClient) -> GameSyncItem
     return _send(step, invoice, api, client)
 
 
-def _execute(step: _Step, api: PowiatowkaClient, client: KSeFClient) -> GameSyncItem:
+def _execute(step: _Step, api: OperatorAPI, client: KSeFClient) -> GameSyncItem:
     try:
         return _run(step, api, client)
+    except ConflictError as e:
+        audit("game.sync", str(step.id), "refused", {"error": str(e)})
+        stored = InvoiceRepository().find_external(EXTERNAL_PREFIX + str(step.id))
+        return _item(step, "conflict", stored, str(e))
     except Exception as e:  # izolacja bledu jednej faktury w przebiegu wsadowym
         audit("game.sync", str(step.id), "error", {"error": str(e)})
         stored = InvoiceRepository().find_external(EXTERNAL_PREFIX + str(step.id))
@@ -714,9 +862,9 @@ def sync(*, confirm: str | None = None) -> GameSyncView:
             require_confirmation(
                 action="game.sync",
                 target=settings.powiatowka.url,
-                payload_digest=_digest(acting),
+                payload_digest=_digest(acting, api.contract),
                 env=client.env,
-                summary=_summary(steps, client.env),
+                summary=_summary(steps, client.env, api.contract),
                 confirm=confirm,
             )
         items = [_execute(step, api, client) for step in steps]

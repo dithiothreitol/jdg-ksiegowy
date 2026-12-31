@@ -80,6 +80,28 @@ def _init_response(ref_num: str = "REF123") -> dict:
 
 
 @pytest.mark.asyncio
+async def test_upload_checkpoints_precede_blob_and_finish(respx_mock, auth):
+    respx_mock.post(f"{TEST_BASE}/api/Storage/InitUploadSigned").respond(
+        200, json=_init_response()
+    )
+    blob = respx_mock.put(BLOB_URL).respond(201)
+    finish = respx_mock.post(f"{TEST_BASE}/api/Storage/FinishUpload").mock(
+        side_effect=httpx.ReadTimeout("odpowiedź nie dotarła")
+    )
+    events = []
+
+    def observe(ref):
+        events.append((ref, blob.called, finish.called))
+
+    result = await _build_client().upload(
+        SAMPLE_JPK_XML, auth, on_reference=observe, before_finish=observe
+    )
+    assert events == [("REF123", False, False), ("REF123", True, False)]
+    assert finish.called and not result.not_submitted and not result.success
+    assert result.reference_number == "REF123"
+
+
+@pytest.mark.asyncio
 async def test_full_flow_success(respx_mock, auth):
     """Init -> Upload -> Finish -> Poll (200 OK) — zwraca UPO."""
     upo_b64 = base64.b64encode(b"UPO_XML_CONTENT").decode()

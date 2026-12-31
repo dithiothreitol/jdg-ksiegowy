@@ -112,13 +112,13 @@ class Game:
         if self.issued_status != 200:
             return httpx.Response(self.issued_status, json={"error": "odmowa gry"})
         self.issued[invoice_id] = json.loads(request.content)
-        self.invoices = [i for i in self.invoices if i["id"] != invoice_id]
+        self.invoices = [i for i in self.invoices if i.get("id") != invoice_id]
         return httpx.Response(200, json={"ok": True})
 
     def _failed(self, request: httpx.Request, invoice_id: str) -> httpx.Response:
         self.requests.append(request)
         self.failed[invoice_id] = json.loads(request.content)["error"]
-        self.invoices = [i for i in self.invoices if i["id"] != invoice_id]
+        self.invoices = [i for i in self.invoices if i.get("id") != invoice_id]
         return httpx.Response(200, json={"ok": True})
 
     def _summary(self, request: httpx.Request) -> httpx.Response:
@@ -157,7 +157,7 @@ def ksef(monkeypatch) -> list[str]:
     """KSeF bez sieci: kazda wysylka dostaje kolejny numer KSeF."""
     sent: list[str] = []
 
-    def fake_send(self, xml_content):
+    def fake_send(self, xml_content, *, on_reference=None):
         sent.append(xml_content)
         return KSeFResult(
             success=True,
@@ -298,7 +298,7 @@ def test_store_without_ksef_send_is_resumed_not_reissued(game, ksef, monkeypatch
     from jdg_ksiegowy.app import ksef as ksef_app
     from jdg_ksiegowy.app.errors import ExternalServiceError
 
-    def broken(number, client):
+    def broken(approved, client, *, content):
         raise ExternalServiceError("KSeF niedostępny")
 
     invoice = sale()
@@ -373,7 +373,7 @@ def test_failed_reason_has_no_characters_the_game_refuses(game):
 def test_ksef_without_number_waits_and_is_reported_after_backfill(game, monkeypatch):
     sent: list[str] = []
 
-    def accepted_without_number(self, xml_content):
+    def accepted_without_number(self, xml_content, *, on_reference=None):
         sent.append(xml_content)
         return KSeFResult(success=False, env="test", reference_number="REF-1", error="timeout")
 

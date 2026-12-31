@@ -117,16 +117,19 @@ od 1.04.2026) jest blokowany — najpierw `jdg ksef send`.
 Gra zatwierdza faktury do zamowien oplaconych karta (firma z NIP albo osoba prywatna). Asystent
 je wystawia, wysyla do KSeF i odsyla grze numer, numer KSeF i kod QR; PDF i mail robi gra.
 
-- `jdg game pending` — podglad bez zmian: planowane numery jdg, kwoty i `action` kazdej faktury:
+- `jdg game pending` pokazuje planowane numery, kwoty i czynności. Gra rejestruje pobranie.
+  Wybiera do 100 pozycji przed filtrowaniem korekt. Gdy wynik jest pusty, powiedz,
+  że w pobranej partii nie ma faktur gotowych do obsługi. Możliwe wartości `action` to
   `issue` (wystawi), `send` (dosle do KSeF), `report` (tylko zglosi w grze), `wait` (czeka na
-  numer KSeF), `conflict` (gra odrzucila zgloszenie), `fail` (nie wystawi — przyczyna w `problem`
+  wynik KSeF), `conflict` (wymaga wyjaśnienia), `fail` (nie wystawi — przyczyna w `problem`
   trafi do gry). Pokaz userowi `problem` i `warnings` (np. faktura na zadanie po sprzedazy).
-- `jdg game sync` — dwufazowo jak `ksef send`: pierwsze wywolanie zwraca podsumowanie calej partii
-  i `token`, nic nie wysyla. Po wyraznym "tak" dla tego podsumowania: `jdg game sync --confirm <token>`.
-  Zmiana listy faktur w grze uniewaznia token — pokaz nowe podsumowanie. Wynik per faktura:
-  `issued`, `reported`, `waiting` (KSeF bez numeru: `jdg ksef backfill --apply`, potem znowu sync),
-  `failed` (gra dostala przyczyne), `conflict` (reczna korekta w rejestrze i KSeF, bez ponawiania),
-  `error` (ponow sync — nic nie zostanie wystawione dwa razy).
+- `jdg game sync` ponownie pobiera kolejkę i zwraca podsumowanie partii oraz `token`.
+  Po wyraźnej zgodzie na to podsumowanie wywołaj `jdg game sync --confirm <token>`.
+  Zmiana listy, zasad potwierdzenia lub rozpoczęcie zgłoszenia unieważnia token.
+  Pokaż wynik każdej pozycji i treść `message`. Przy `waiting` z HTTP 202 sprawdź wynik
+  w grze. Gdy brakuje numeru KSeF, zacznij od `jdg ksef backfill`. Przy `conflict`
+  lub `error` wyjaśnij przyczynę przed ponowieniem. Po ostrzeżeniu o wcześniejszej
+  próbie najpierw ustal jej wynik w grze, potem uzyskaj zgodę na nowe podsumowanie.
 - Kwot, ktorych nie da sie uzyskac z VAT liczonym od netto (np. 899,00 zl), asystent nie wystawia —
   user wystawia je recznie metoda od brutto. Nie licz kwot sam i nie zmieniaj ich.
 - `jdg game summary --month 2026-10` — sprzedaz w grze bez faktur i osobno zwroty Stripe za miesiac.

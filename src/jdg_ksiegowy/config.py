@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from jdg_ksiegowy.powiatowka.contract import AckMode
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
@@ -201,6 +203,8 @@ class PowiatowkaConfig(BaseSettings):
 
     url: str = ""  # adres gry, np. https://powiatowka.com
     token: str = ""  # token operatora (naglowek Authorization: Bearer)
+    issued_ack: AckMode = "json"
+    failed_ack: AckMode = "json"
 
     def is_configured(self) -> bool:
         return bool(self.url and self.token)

@@ -16,12 +16,22 @@ import re
 import unicodedata
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Literal, Self
+from typing import Any, Literal, Protocol, Self
 from uuid import UUID
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic.alias_generators import to_camel
+
+from jdg_ksiegowy.powiatowka.contract import (
+    PowiatowkaError as PowiatowkaError,
+)
+from jdg_ksiegowy.powiatowka.contract import (
+    ReportContract,
+    ReportKind,
+    ReportStatus,
+    read_json,
+)
 
 TIMEOUT_SEC = 30.0
 ERROR_MAX_CHARS = 500  # limit pola `error` w POST .../failed (gra liczy jednostki UTF-16)
@@ -144,16 +154,25 @@ class IssuedReport(_Api):
     qr_svg: str | None
 
 
-class PowiatowkaError(RuntimeError):
-    """API gry niedostepne albo odrzucilo zadanie; `status` — kod HTTP odpowiedzi."""
+class OperatorAPI(Protocol):
+    """Operacje wykorzystywane przez synchronizację, niezależne od transportu."""
 
-    def __init__(self, message: str, *, status: int | None = None):
-        super().__init__(message)
-        self.status = status
+    def pending_invoices(self) -> list[Any]: ...
+    def report_issued(self, invoice_id: UUID, report: IssuedReport) -> ReportStatus: ...
+    def report_failed(self, invoice_id: UUID, error: str) -> ReportStatus: ...
+    def sales_summary(self, month: str) -> SalesSummary: ...
 
 
 class PowiatowkaClient:
-    def __init__(self, url: str, token: str, *, timeout: float = TIMEOUT_SEC) -> None:
+    def __init__(
+        self,
+        url: str,
+        token: str,
+        *,
+        timeout: float = TIMEOUT_SEC,
+        contract: ReportContract = ReportContract(),
+    ) -> None:
+        self.contract = contract
         self._http = httpx.Client(
             base_url=url.rstrip("/"),
             headers={"Authorization": f"Bearer {token}"},
@@ -168,50 +187,33 @@ class PowiatowkaClient:
 
     def pending_invoices(self) -> list[Any]:
         """Surowe faktury do wystawienia — walidowane pojedynczo, blad jednej nie blokuje reszty."""
-        body = self._call("GET", "/api/operator/invoices")
-        invoices = body.get("invoices") if isinstance(body, dict) else None
+        body = read_json(self._call("GET", "/api/operator/invoices"))
+        invoices = body.get("invoices")
         if not isinstance(invoices, list):
             raise PowiatowkaError("API gry: odpowiedź bez listy `invoices`")
         return invoices
 
-    def report_issued(self, invoice_id: UUID, report: IssuedReport) -> None:
+    def report_issued(self, invoice_id: UUID, report: IssuedReport) -> ReportStatus:
         payload = report.model_dump(mode="json", by_alias=True)
-        self._call("POST", f"/api/operator/invoices/{invoice_id}/issued", json=payload)
+        return self._report(invoice_id, "issued", payload)
 
-    def report_failed(self, invoice_id: UUID, error: str) -> None:
+    def report_failed(self, invoice_id: UUID, error: str) -> ReportStatus:
         payload = {"error": plain_error(error)}
-        self._call("POST", f"/api/operator/invoices/{invoice_id}/failed", json=payload)
+        return self._report(invoice_id, "failed", payload)
+
+    def _report(self, invoice_id: UUID, kind: ReportKind, payload: dict) -> ReportStatus:
+        response = self._call("POST", f"/api/operator/invoices/{invoice_id}/{kind}", json=payload)
+        return self.contract.interpret(kind, response)
 
     def sales_summary(self, month: str) -> SalesSummary:
-        body = self._call("GET", "/api/operator/sales-summary", params={"month": month})
+        body = read_json(self._call("GET", "/api/operator/sales-summary", params={"month": month}))
         try:
             return SalesSummary.model_validate(body)
         except ValidationError as e:
             raise PowiatowkaError(f"API gry: nieprawidłowe podsumowanie sprzedaży ({e})") from e
 
-    def _call(self, method: str, path: str, **kwargs: Any) -> Any:
+    def _call(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         try:
-            response = self._http.request(method, path, **kwargs)
+            return self._http.request(method, path, **kwargs)
         except httpx.HTTPError as e:
             raise PowiatowkaError(f"API gry niedostępne: {e}") from e
-        if response.status_code != 200:
-            raise PowiatowkaError(
-                f"API gry: HTTP {response.status_code} — {_reason(response)}",
-                status=response.status_code,
-            )
-        try:
-            return response.json()
-        except ValueError as e:
-            raise PowiatowkaError("API gry: odpowiedź nie jest JSON-em") from e
-
-
-def _reason(response: httpx.Response) -> str:
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    if isinstance(body, dict):
-        for key in ("error", "message"):
-            if isinstance(body.get(key), str):
-                return str(body[key])[:200]
-    return response.reason_phrase

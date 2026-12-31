@@ -15,6 +15,7 @@ error: true
       "summary": {
         "env": "prod",
         "gra": "https://powiatowka.com",
+        "potwierdzenia": {"issued": "json", "failed": "json"},
         "do_wystawienia": [
           "A3/11/2026: Firma ABC Sp. z o.o. (NIP 1234563218), 49,00 zł"
         ],

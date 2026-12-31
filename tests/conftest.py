@@ -31,6 +31,8 @@ os.environ["GCAL_ENABLED"] = "false"
 # Gra Powiatowka: testy nigdy nie lacza sie z prawdziwa gra (adres i token ustawia test)
 os.environ["POWIATOWKA_URL"] = ""
 os.environ["POWIATOWKA_TOKEN"] = ""
+os.environ["POWIATOWKA_ISSUED_ACK"] = "json"
+os.environ["POWIATOWKA_FAILED_ACK"] = "json"
 # ZUS — deterministycznie, niezaleznie od srodowiska uzytkownika
 os.environ["SELLER_BUSINESS_START_DATE"] = ""
 os.environ["SELLER_ZUS_SOCIAL_MODE"] = "auto"

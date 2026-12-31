@@ -12,6 +12,7 @@ Dzieki temu reconcile dotyka WYLACZNIE wydarzen utworzonych przez aplikacje.
 from __future__ import annotations
 
 import json
+import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -24,6 +25,10 @@ KEY_PROP = "jdg_key"
 
 class GCalError(RuntimeError):
     """Blad konfiguracji / uwierzytelniania Google Calendar."""
+
+
+class GCalConflictError(GCalError):
+    """Zapis wymaga rozstrzygnięcia stanu lokalnego lub wyboru kalendarza."""
 
 
 class GCalClient:
@@ -74,37 +79,48 @@ class GCalClient:
 
     # --- kalendarz ---
 
-    def ensure_calendar(self, *, create: bool = True) -> str:
+    def ensure_calendar(self, *, create: bool = True) -> str | None:
         """Zwroc id kalendarza `GCAL_CALENDAR_NAME`; utworz jesli nie istnieje.
 
         Kolejnosc zrodel id: config.calendar_id -> data/gcal_state.json -> wyszukanie
         po nazwie -> utworzenie. Wynik persystowany do state_path.
-        `create=False` (dry-run) nie tworzy kalendarza ani nie zapisuje stanu.
+        `create=False` (dry-run) zwraca None, jeśli trzeba utworzyć kalendarz.
         """
         if self.cfg.calendar_id:
             return self.cfg.calendar_id
-        cached = self._read_state().get("calendar_id")
+        cached = self._cached_id()
         service = self._build_service()
-        if cached and self._calendar_exists(service, cached):
+        if cached:
+            self._check_calendar(service, cached)
             return cached
 
         name = self.cfg.calendar_name
         page_token = None
+        matches: set[str] = set()
         while True:
             resp = service.calendarList().list(pageToken=page_token).execute()
             for item in resp.get("items", []):
                 if item.get("summary") == name:
-                    if create:
-                        self._write_state(item["id"])
-                    return item["id"]
+                    if not isinstance(item.get("id"), str) or not item["id"].strip():
+                        raise GCalConflictError(
+                            "Brak ID kalendarza na liście Google. Ustaw GCAL_CALENDAR_ID."
+                        )
+                    matches.add(item["id"])
             page_token = resp.get("nextPageToken")
             if not page_token:
                 break
 
-        if not create:
-            raise GCalError(
-                f"Kalendarz '{name}' nie istnieje. Uruchom sync bez --dry-run, żeby go utworzyć."
+        if len(matches) > 1:
+            raise GCalConflictError(
+                f"Kilka kalendarzy ma nazwę '{name}'. Wskaż właściwy przez GCAL_CALENDAR_ID."
             )
+        if matches:
+            calendar_id = matches.pop()
+            if create:
+                self._write_state(calendar_id)
+            return calendar_id
+        if not create:
+            return None
         created = (
             service.calendars()
             .insert(body={"summary": name, "timeZone": self.cfg.timezone})
@@ -114,35 +130,51 @@ class GCalClient:
         return created["id"]
 
     @staticmethod
-    def _calendar_exists(service, calendar_id: str) -> bool:
-        """Czy kalendarz o tym id istnieje. Blad inny niz 403/404 propagujemy —
-        potraktowanie awarii API jako "brak kalendarza" tworzy duplikat i osierocilo
-        by dotychczasowe wydarzenia."""
+    def _check_calendar(service, calendar_id: str) -> None:
+        """Brak dostępu nie upoważnia do zmiany powiązania ani tworzenia kalendarza."""
         from googleapiclient.errors import HttpError
 
         try:
             service.calendars().get(calendarId=calendar_id).execute()
-            return True
         except HttpError as e:
             if e.resp.status in (403, 404):
-                return False
+                raise GCalConflictError(
+                    "Zapisany kalendarz jest niedostępny. Sprawdź konto i uprawnienia "
+                    "lub wskaż właściwy kalendarz przez GCAL_CALENDAR_ID."
+                ) from e
             raise
 
-    def _read_state(self) -> dict:
+    def _cached_id(self) -> str | None:
         p = Path(self.cfg.state_path)
-        if not p.exists():
-            return {}
         try:
-            return json.loads(p.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as e:
-            raise GCalError(
-                f"Uszkodzony plik stanu {p}: {e}. Usuń go, żeby odtworzyć powiązanie z kalendarzem."
-            ) from e
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except (ValueError, OSError) as exc:
+            raise GCalConflictError(
+                f"Nie można odczytać {p}. Sprawdź plik lub ustaw GCAL_CALENDAR_ID."
+            ) from exc
+        calendar_id = data.get("calendar_id") if isinstance(data, dict) else None
+        if not isinstance(calendar_id, str) or not calendar_id.strip():
+            raise GCalConflictError(f"Nieprawidłowy identyfikator w {p}. Ustaw GCAL_CALENDAR_ID.")
+        return calendar_id
 
     def _write_state(self, calendar_id: str) -> None:
         p = Path(self.cfg.state_path)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps({"calendar_id": calendar_id}), encoding="utf-8")
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            # Podgląd nie pobiera blokady zapisu i nie może odczytać fragmentu JSON.
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=p.parent, delete_on_close=False
+            ) as tmp:
+                json.dump({"calendar_id": calendar_id}, tmp)
+                tmp.close()
+                Path(tmp.name).replace(p)
+        except OSError as exc:
+            raise GCalConflictError(
+                f"Nie udało się zapisać powiązania w {p}. Sprawdź kalendarz w Google "
+                f"i przed ponowieniem ustaw GCAL_CALENDAR_ID={calendar_id}."
+            ) from exc
 
     # --- wydarzenia ---
 

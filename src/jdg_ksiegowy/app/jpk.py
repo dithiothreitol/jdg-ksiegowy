@@ -26,15 +26,18 @@ from jdg_ksiegowy.app.errors import (
     ExternalServiceError,
     InvalidInputError,
     NotFoundError,
+    SubmissionUnknownError,
 )
 from jdg_ksiegowy.config import DATA_DIR, settings
 from jdg_ksiegowy.mf_gateway.auth import AuthorizationData
 from jdg_ksiegowy.mf_gateway.client import MFGatewayClient, SubmitResult
 from jdg_ksiegowy.registry.repository import (
+    ACTIVE_FILINGS,
     ExpenseRepository,
     Filing,
     FilingRepository,
     InvoiceRepository,
+    SubmissionConflictError,
 )
 from jdg_ksiegowy.tax.ewp import save_jpk_ewp
 from jdg_ksiegowy.tax.jpk import (
@@ -349,7 +352,7 @@ def _authorization() -> AuthorizationData:
 def _finalize(repo: FilingRepository, filing: Filing, result: SubmitResult) -> Filing:
     """Zapisz wynik statusu MF w `filings` (i UPO na dysk przy przyjeciu)."""
     if result.pending:
-        return repo.update(filing.id, status="submitted", status_code=result.status_code)
+        return repo.update(filing.id, status_code=result.status_code)
     if result.success:
         upo_path = None
         if result.upo_base64 and filing.reference_number:
@@ -358,7 +361,8 @@ def _finalize(repo: FilingRepository, filing: Filing, result: SubmitResult) -> F
             upo_path = str(path)
         audit("jpk.accepted", filing.reference_number, "ok", {"form": filing.form})
         return repo.update(
-            filing.id, status="accepted", status_code=result.status_code, upo_path=upo_path
+            filing.id, status="accepted", status_code=result.status_code, upo_path=upo_path,
+            error=None,
         )
     audit("jpk.rejected", filing.reference_number, "error", {"error": result.error})
     return repo.update(
@@ -384,7 +388,14 @@ def submit(
     previous = [
         f for f in repo.list(form=facts.form, year=facts.year, month=facts.month) if f.env == env
     ]
-    if any(f.sha256 == digest and f.status in ("submitted", "accepted") for f in previous):
+    active = next((f for f in previous if f.status in ACTIVE_FILINGS), None)
+    if active:
+        raise ConflictError(
+            f"Deklaracja {active.id} za ten okres wymaga uzgodnienia ({active.status}).",
+            hint="Sprawdź `jdg jpk status` przed kolejną wysyłką.",
+            details={"filing_id": active.id, "reference": active.reference_number, "env": env},
+        )
+    if any(f.sha256 == digest and f.status == "accepted" for f in previous):
         raise ConflictError(
             f"Ten plik ({path.name}) został już wysłany", hint="Sprawdź `jdg jpk status`."
         )
@@ -412,24 +423,56 @@ def submit(
         },
         confirm=confirm,
     )
-    filing = repo.create(
-        form=facts.form,
-        year=facts.year,
-        month=facts.month,
-        purpose=facts.purpose,
-        file_path=str(path),
-        sha256=digest,
-        env=env,
-    )
     client = MFGatewayClient()
-    uploaded = asyncio.run(client.upload(xml.decode("utf-8"), auth, xml_filename=path.name))
-    if not uploaded.success or not uploaded.reference_number:
-        repo.update(
-            filing.id,
-            status="error",
-            error=uploaded.error,
-            reference_number=uploaded.reference_number,
+    content = xml.decode("utf-8")
+    try:
+        filing = repo.create(
+            form=facts.form,
+            year=facts.year,
+            month=facts.month,
+            purpose=facts.purpose,
+            file_path=str(path),
+            sha256=digest,
+            env=env,
         )
+    except SubmissionConflictError as e:
+        raise ConflictError(str(e), hint="Sprawdź `jdg jpk status`.") from e
+
+    def save_reference(reference: str) -> None:
+        repo.update(filing.id, reference_number=reference)
+
+    def before_finish(reference: str) -> None:
+        # Zapis musi być trwały zanim żądanie opuści proces.
+        current = repo.update(filing.id, status="uncertain", reference_number=reference)
+        if current.status != "uncertain":
+            raise SubmissionConflictError("Zmieniono stan deklaracji przed FinishUpload.")
+
+    try:
+        uploaded = asyncio.run(
+            client.upload(
+                content, auth, xml_filename=path.name,
+                on_reference=save_reference, before_finish=before_finish,
+            )
+        )
+    except Exception as e:
+        raise SubmissionUnknownError(
+            "Przerwana wysyłka JPK. Ponowienie jest zablokowane.",
+            hint="Sprawdź `jdg jpk status`.",
+            details={"filing_id": filing.id},
+        ) from e
+    if not uploaded.success or not uploaded.reference_number:
+        status_name = "error" if uploaded.not_submitted else "uncertain"
+        fields = (
+            {"reference_number": uploaded.reference_number} if uploaded.reference_number else {}
+        )
+        saved = repo.update(filing.id, status=status_name, error=uploaded.error, **fields)
+        if not uploaded.not_submitted:
+            audit("jpk.submit", path.name, "pending", {"env": env, "filing_id": filing.id})
+            raise SubmissionUnknownError(
+                "Nie potwierdzono odbioru JPK. Ponowienie jest zablokowane.",
+                hint="Sprawdź `jdg jpk status`.",
+                details={"filing_id": filing.id, "reference": saved.reference_number},
+            )
         audit("jpk.submit", path.name, "error", {"env": env, "error": uploaded.error})
         raise ExternalServiceError(
             f"Wysyłka do bramki MF nie powiodła się: {uploaded.error}",
@@ -453,17 +496,19 @@ def status(
 ) -> list[FilingView]:
     """Status zlozonych deklaracji; niezakonczone dopytuje w bramce MF."""
     repo = FilingRepository()
+    client = MFGatewayClient()
     if reference:
-        found = repo.get_by_reference(reference)
+        found = repo.get_by_reference(reference, env=client.env)
         if found is None:
-            raise NotFoundError(f"Brak deklaracji o numerze referencyjnym {reference}")
+            raise NotFoundError(f"Brak deklaracji o referencji {reference} w {client.env}")
         filings = [found]
     else:
-        filings = repo.list(form=form, year=year, month=month)
-    client = MFGatewayClient()
+        filings = [
+            f for f in repo.list(form=form, year=year, month=month) if f.env == client.env
+        ]
     out = []
     for f in filings:
-        if f.status == "submitted" and f.reference_number:
+        if f.status in ("submitted", "uncertain") and f.reference_number:
             result = asyncio.run(
                 client.wait_for_status(f.reference_number, timeout_sec=wait_seconds)
                 if wait_seconds

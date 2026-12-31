@@ -13,7 +13,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from jdg_ksiegowy.expenses.models import Expense, ExpenseCategory
@@ -54,6 +54,15 @@ def _in_period(d: date, year: int, month: int | None) -> bool:
 
 class InvoiceNotFoundError(LookupError):
     """Faktury o podanym numerze nie ma w rejestrze."""
+
+
+class SubmissionConflictError(Exception):
+    """Inny proces zajął dokument lub uzgodnił wynik wysyłki."""
+
+
+def _lock_writes(s: Session) -> None:
+    """W SQLite serializuj sprawdzenie i zapis. Transakcja nie obejmuje sieci."""
+    s.execute(text("BEGIN IMMEDIATE"))
 
 
 # --- Faktury sprzedazy ---------------------------------------------------------
@@ -98,6 +107,10 @@ def _invoice_to_domain(r: InvoiceRecord) -> Invoice:
         payment_method="card" if r.payment_method == "card" else "bank_transfer",
         docx_path=r.docx_path,
         xml_path=r.xml_path,
+        xml_sha256=r.xml_sha256,
+        source_sha256=r.source_sha256,
+        ksef_env=r.ksef_env,
+        ksef_attempt_id=r.ksef_attempt_id,
         notes=r.notes,
         external_id=r.external_id,
         corrected_number=r.corrected_number,
@@ -133,6 +146,9 @@ def _apply_invoice(r: InvoiceRecord, inv: Invoice) -> None:
     r.payment_method = inv.payment_method
     r.docx_path = inv.docx_path
     r.xml_path = inv.xml_path
+    r.xml_sha256 = inv.xml_sha256
+    r.source_sha256 = inv.source_sha256
+    r.ksef_env = inv.ksef_env
     r.notes = inv.notes
     r.external_id = inv.external_id
     r.corrected_number = inv.corrected_number
@@ -161,6 +177,21 @@ class InvoiceRepository:
     def __init__(self, session_factory: SessionFactory = get_session):
         init_db()
         self._session = session_factory
+
+    def insert_new(self, invoice: Invoice, documents: Callable[[Invoice], Invoice]) -> Invoice:
+        """Zajmij numer i external_id przed utworzeniem plików. Błąd cofa wpis."""
+        with self._session() as s, s.begin():
+            record = InvoiceRecord(id=invoice.id)
+            _apply_invoice(record, invoice)
+            s.add(record)
+            s.flush()
+            if invoice.buyer.nip:
+                _touch_buyer(s, invoice.buyer, default_vat_rate=_first_rate(invoice))
+            stored = documents(invoice)
+            record.docx_path = stored.docx_path
+            record.xml_path = stored.xml_path
+            record.xml_sha256 = stored.xml_sha256
+        return stored
 
     def save(self, invoice: Invoice) -> None:
         """Zapisz (wstaw albo nadpisz) fakture z pozycjami i zapamietaj kontrahenta."""
@@ -260,6 +291,44 @@ class InvoiceRepository:
         seqs = [int(h) for h in heads if h.isdigit()]
         return f"{prefix}{max(seqs, default=0) + 1 + skip}/{month:02d}/{year}"
 
+    def claim_ksef(self, number: str, invoice_id: str, env: str, digest: str) -> str:
+        with self._session() as s:
+            _lock_writes(s)
+            r = self._require(s, number)
+            if (
+                r.id != invoice_id
+                or r.ksef_attempt_id
+                or r.ksef_number
+                or r.ksef_reference
+                or (r.xml_sha256 and r.xml_sha256 != digest)
+            ):
+                raise SubmissionConflictError(f"Nie można ponownie wysłać faktury {number}.")
+            attempt = str(uuid.uuid4())
+            r.ksef_attempt_id = attempt
+            r.ksef_env = env
+            r.xml_sha256 = digest
+            s.commit()
+            return attempt
+
+    def record_ksef_reference(self, number: str, attempt: str, reference: str) -> None:
+        with self._session() as s:
+            _lock_writes(s)
+            r = self._require(s, number)
+            if r.ksef_attempt_id != attempt or r.ksef_number:
+                raise SubmissionConflictError(f"Zmieniono stan wysyłki {number}.")
+            r.ksef_reference = reference
+            s.commit()
+
+    def release_ksef(self, number: str, attempt: str) -> None:
+        """Tylko po potwierdzonym odrzuceniu lub błędzie przed nadaniem."""
+        with self._session() as s:
+            _lock_writes(s)
+            r = self._require(s, number)
+            if r.ksef_attempt_id != attempt or r.ksef_number:
+                raise SubmissionConflictError(f"Zmieniono stan wysyłki {number}.")
+            r.ksef_attempt_id = r.ksef_reference = r.ksef_env = None
+            s.commit()
+
     def mark_sent_ksef(
         self,
         number: str,
@@ -269,22 +338,44 @@ class InvoiceRepository:
         acquired_at: datetime | None = None,
         upo_path: str | None = None,
         sent_at: datetime | None = None,
+        env: str | None = None,
+        xml_sha256: str | None = None,
+        attempt: str | None = None,
     ) -> None:
         with self._session() as s:
+            _lock_writes(s)
             r = self._require(s, number)
+            if r.ksef_attempt_id != attempt or r.ksef_number:
+                raise SubmissionConflictError(f"Zmieniono stan wysyłki {number}.")
+            if ksef_number:
+                r.ksef_attempt_id = None
             r.status = InvoiceStatus.SENT_KSEF.value if r.paid_at is None else r.status
             r.ksef_reference = reference
+            r.ksef_env = env
+            r.xml_sha256 = xml_sha256 or r.xml_sha256
             r.ksef_number = ksef_number
             r.ksef_acquired_at = acquired_at
             r.ksef_upo_path = upo_path
             r.ksef_sent_at = sent_at or datetime.now()
             s.commit()
 
-    def set_ksef_number(self, number: str, ksef_number: str, acquired_at: datetime | None) -> None:
+    def save_ksef_upo_path(self, number: str, path: str) -> None:
+        with self._session() as s:
+            self._require(s, number).ksef_upo_path = path
+            s.commit()
+
+    def set_ksef_number(
+        self, number: str, ksef_number: str, acquired_at: datetime | None, *, env: str | None = None
+    ) -> None:
         """Uzupelnij numer KSeF faktury wyslanej wczesniej (backfill)."""
         check_ksef_number(ksef_number)
         with self._session() as s:
+            _lock_writes(s)
             r = self._require(s, number)
+            if r.ksef_number or (env and r.ksef_env and env != r.ksef_env):
+                raise ValueError(f"Zmieniono numer lub środowisko KSeF faktury {number}")
+            r.ksef_env = env or r.ksef_env
+            r.ksef_attempt_id = None
             r.ksef_number = ksef_number
             r.ksef_acquired_at = acquired_at
             s.commit()
@@ -561,6 +652,9 @@ def _filing(r: FilingRecord) -> Filing:
     )
 
 
+ACTIVE_FILINGS = ("submitting", "uncertain", "submitted")
+
+
 class FilingRepository:
     def __init__(self, session_factory: SessionFactory = get_session):
         init_db()
@@ -579,6 +673,20 @@ class FilingRepository:
     ) -> Filing:
         now = datetime.now()
         with self._session() as s:
+            _lock_writes(s)
+            same_period = select(FilingRecord).where(
+                FilingRecord.env == env,
+                FilingRecord.form == form,
+                FilingRecord.year == year,
+                FilingRecord.month == month,
+            )
+            for prior in s.scalars(same_period):
+                if prior.status in ACTIVE_FILINGS or (
+                    prior.status == "accepted" and (purpose == 1 or prior.sha256 == sha256)
+                ):
+                    raise SubmissionConflictError(
+                        f"Sprawdź stan deklaracji {prior.id} przed wysyłką."
+                    )
             r = FilingRecord(
                 form=form,
                 year=year,
@@ -597,18 +705,24 @@ class FilingRepository:
 
     def update(self, filing_id: int, **fields: object) -> Filing:
         with self._session() as s:
+            _lock_writes(s)
             r = s.get(FilingRecord, filing_id)
             if r is None:
                 raise LookupError(f"Brak deklaracji id={filing_id}")
+            if r.status in ("accepted", "rejected", "error"):
+                return _filing(r)
             for name, value in fields.items():
                 setattr(r, name, value)
             r.updated_at = datetime.now()
             s.commit()
             return _filing(r)
 
-    def get_by_reference(self, reference: str) -> Filing | None:
+    def get_by_reference(self, reference: str, *, env: str | None = None) -> Filing | None:
         with self._session() as s:
-            r = s.scalar(select(FilingRecord).where(FilingRecord.reference_number == reference))
+            q = select(FilingRecord).where(FilingRecord.reference_number == reference)
+            if env is not None:
+                q = q.where(FilingRecord.env == env)
+            r = s.scalar(q)
             return _filing(r) if r else None
 
     def list(

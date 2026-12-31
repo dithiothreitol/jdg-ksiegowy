@@ -1,12 +1,15 @@
 """KSeFClient.send_invoice i backfill numerow KSeF — SDK zastapione atrapa, zero sieci."""
 
+from base64 import b64encode
 from datetime import date, datetime
 from decimal import Decimal
+from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
 from ksef2 import KSeFException, KSeFInvoiceProcessingTimeoutError, KSeFInvoiceRejectedError
 
+from jdg_ksiegowy.invoice.generator_xml import save_invoice_xml
 from jdg_ksiegowy.ksef.backfill import backfill_ksef_numbers
 from jdg_ksiegowy.ksef.client import KSeFClient
 from jdg_ksiegowy.registry.repository import InvoiceRepository
@@ -116,8 +119,8 @@ def test_send_rejection_is_reported_not_raised(monkeypatch):
     assert result.ksef_number is None
 
 
-def test_backfill_matches_by_invoice_number(isolated_db):
-    save_invoice(
+def test_backfill_matches_by_invoice_number(isolated_db, tmp_path):
+    invoice = save_invoice(
         InvoiceRow(
             number="A1/10/2026",
             issue_date=date(2026, 10, 1),
@@ -130,13 +133,24 @@ def test_backfill_matches_by_invoice_number(isolated_db):
     )
     acquired = datetime(2026, 10, 1, 12, 0)
     calls = []
+    path = save_invoice_xml(invoice, tmp_path / "invoice.xml")
+    invoice.xml_path = str(path)
+    InvoiceRepository().save(invoice)
 
     class FakeClient:
+        env = "test"
+        nip = "1234567890"
+
         def query_metadata(self, date_from, date_to, *, role, include_corrections):
             calls.append((date_from, date_to, role))
             return [
                 SimpleNamespace(
-                    invoice_number="A1/10/2026", ksef_number=KSEF_NUMBER, acquisition_date=acquired
+                    invoice_number="A1/10/2026",
+                    ksef_number=KSEF_NUMBER,
+                    acquisition_date=acquired,
+                    seller=SimpleNamespace(nip=self.nip),
+                    issue_date=invoice.issue_date,
+                    invoice_hash=b64encode(sha256(path.read_bytes()).digest()).decode("ascii"),
                 )
             ]
 

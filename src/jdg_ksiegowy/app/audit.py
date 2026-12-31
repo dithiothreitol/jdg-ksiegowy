@@ -11,7 +11,7 @@ from contextvars import ContextVar
 from datetime import datetime
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from jdg_ksiegowy.registry.db import AuditRecord, get_session, init_db
 
@@ -46,11 +46,51 @@ def recent(limit: int = 50) -> list[AuditRecord]:
         return list(s.scalars(select(AuditRecord).order_by(AuditRecord.id.desc()).limit(limit)))
 
 
-def logged(action: str, target: str) -> bool:
-    """Czy dziennik ma wpis tej czynnosci dla celu (np. odmowe zgloszenia faktury przez gre)."""
+def _last_entry(action: str, target: str):
+    return (
+        select(AuditRecord)
+        .where(AuditRecord.action == action, AuditRecord.target == target)
+        .order_by(AuditRecord.id.desc())
+        .limit(1)
+    )
+
+
+def last_id(action: str, target: str) -> int | None:
     init_db()
     with get_session() as s:
-        query = select(AuditRecord.id).where(
-            AuditRecord.action == action, AuditRecord.target == target
+        return s.scalar(_last_entry(action, target).with_only_columns(AuditRecord.id))
+
+
+def logged(action: str, target: str) -> bool:
+    """Czy dziennik ma wpis tej czynnosci dla celu (np. odmowe zgloszenia faktury przez gre)."""
+    return last_id(action, target) is not None
+
+
+def last_detail(action: str, target: str) -> dict[str, Any] | None:
+    """Brak wpisu daje None. Starszy wpis bez szczegółów nadal blokuje ponowienie."""
+    init_db()
+    with get_session() as s:
+        entry = s.scalar(_last_entry(action, target))
+        if entry is None:
+            return None
+        try:
+            detail = json.loads(entry.detail or "{}")
+        except ValueError:
+            return {}
+        return detail if isinstance(detail, dict) else {}
+
+
+def start_attempt(action: str, target: str, previous: int | None) -> bool:
+    """Jedna próba dla zatwierdzonego stanu. Zakończ transakcję przed wywołaniem API."""
+    init_db()
+    with get_session() as s:
+        s.execute(text("BEGIN IMMEDIATE"))
+        if s.scalar(_last_entry(action, target).with_only_columns(AuditRecord.id)) != previous:
+            return False
+        s.add(
+            AuditRecord(
+                actor=_actor.get(), action=action, target=target, outcome="pending", detail="{}"
+            )
         )
-        return s.scalar(query.limit(1)) is not None
+        s.commit()
+        return True

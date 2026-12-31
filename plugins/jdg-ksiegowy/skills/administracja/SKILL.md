@@ -23,6 +23,11 @@ Kontrakt wyniku i kody bledow: `jdg schema`.
 - `jdg calendar sync [--dry-run]` — terminy z kwotami w kalendarzu Google "JDG Podatki"
   (idempotentnie). Konfiguracja jednorazowa: `GCAL_ENABLED`, `GCAL_CREDENTIALS_PATH`, potem
   `uv run python -m jdg_ksiegowy.calendar.auth_setup`.
+  Pokaż wpisy z `conflicts` wraz z kluczami i identyfikatorami wydarzeń. Synchronizacja
+  pomija te klucze. Po ręcznym wyjaśnieniu rozbieżności ponów podgląd z `--dry-run`.
+  Gdy `calendar_missing` jest prawdziwe, wyjaśnij, że zapis utworzy nowy kalendarz.
+  Przy błędzie `CONFLICT` przeczytaj komunikat. Poczekaj na zakończenie trwającej
+  synchronizacji albo sprawdź konto i `GCAL_CALENDAR_ID`. Pozostaw plik blokady na miejscu.
 - `jdg audit` — dziennik: wystawienia, wysylki (z odmowami bez potwierdzenia), backupy.
 - `jdg ksef backfill` — podglad numerow KSeF dla faktur wyslanych przed wersja 1.0;
   `--apply` zapisuje je w rejestrze (potrzebne, by JPK mial NrKSeF zamiast BFK).
