@@ -374,6 +374,32 @@ class InvoiceRepository:
             s.commit()
 
     def set_ksef_number(
+        self, number: str, ksef_number: str, acquired_at: datetime | None, *, env: str | None = None
+    ) -> None:
+        """Uzupełnij potwierdzony numer dla wcześniej zarejestrowanej wysyłki."""
+        from jdg_ksiegowy.invoice.generator_xml import read_verified_xml
+        from jdg_ksiegowy.ksef.backfill import BackfillMatch, apply_match
+
+        inv = self.get(number)
+        if (
+            inv is None
+            or inv.ksef_number
+            or not inv.xml_sha256
+            or not (inv.ksef_attempt_id or inv.ksef_reference)
+        ):
+            raise ValueError(f"Brak oczekującej wysyłki z zapisanym skrótem XML dla {number}.")
+        if not inv.ksef_env or inv.ksef_env != settings.ksef.env or (env and env != inv.ksef_env):
+            raise ValueError(f"Niezgodne środowisko KSeF faktury {number}.")
+        apply_match(
+            self,
+            inv,
+            BackfillMatch(number, ksef_number, acquired_at),
+            read_verified_xml(inv),
+            nip=settings.seller.nip,
+            env=inv.ksef_env,
+        )
+
+    def publish_ksef_number(
         self,
         expected: Invoice,
         ksef_number: str,

@@ -851,6 +851,42 @@ def test_accepted_without_number_is_pending_and_blocks_resend(monkeypatch):
     assert _audit_outcomes("ksef.send")[-1] == "pending"
 
 
+def test_set_ksef_number_verifies_pending_document_and_environment(monkeypatch):
+    from jdg_ksiegowy.config import settings
+
+    _send_returning(
+        monkeypatch, KSeFResult(success=False, env="test", reference_number="REF", error="timeout")
+    )
+    number = _issue()
+    repo = InvoiceRepository()
+    with pytest.raises(ValueError):
+        repo.set_ksef_number(number, KSEF_NUMBER, None)
+    assert _send_confirmed(number)[1]["data"]["pending"]
+    pending = repo.get(number)
+    with pytest.raises(ValueError):
+        repo.set_ksef_number(number, KSEF_NUMBER, None, env="prod")
+    with monkeypatch.context() as patch:
+        patch.setattr(settings.ksef, "env", "prod")
+        with pytest.raises(ValueError):
+            repo.set_ksef_number(number, KSEF_NUMBER, None)
+    path = Path(pending.xml_path)
+    xml = path.read_bytes()
+    path.write_bytes(xml + b" ")
+    with pytest.raises(ValueError):
+        repo.set_ksef_number(number, KSEF_NUMBER, None)
+    assert repo.get(number) == pending
+    path.write_bytes(xml)
+    repo.set_ksef_number(number, KSEF_NUMBER, None)
+    current = repo.get(number)
+    assert current.ksef_number == KSEF_NUMBER and not current.ksef_attempt_id
+    assert current.xml_sha256 == pending.xml_sha256
+    assert current.docx_path != pending.docx_path
+    with zipfile.ZipFile(current.docx_path) as docx:
+        assert KSEF_NUMBER.encode() in docx.read("word/document.xml")
+    with pytest.raises(ValueError):
+        repo.set_ksef_number(number, KSEF_NUMBER, None)
+
+
 def test_backfill_after_timeout_updates_docx_without_second_submission(monkeypatch):
     from jdg_ksiegowy.app.confirm import sha256_hex
     from jdg_ksiegowy.ksef import backfill

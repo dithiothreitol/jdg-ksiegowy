@@ -242,11 +242,23 @@ def test_a4_finish_timeout_or_crash_polls_instead_of_resubmitting(local_mf, monk
     with pytest.raises(ConflictError):
         jpk.submit(_build_jpk())
     assert len(uploads) == 1
-    answers = iter([SubmitResult(False, pending=True, status_code=503), SubmitResult(True)])
+    answers = iter(
+        [
+            SubmitResult(False, pending=True, status_code=503),
+            SubmitResult(True, reference_number="REF1", status_code=200),
+            SubmitResult(True, "REF1", "<UPO/>", 200),
+        ]
+    )
     monkeypatch.setattr(MFGatewayClient, "check_status", lambda self, ref: next(answers))
     assert jpk.status()[0].status == "uncertain"
     assert jpk.status(reference="REF1")[0].status == "accepted"
-    assert repo.get_by_reference("REF1").error is None
+    missing = repo.get_by_reference("REF1")
+    assert "Brak UPO" in missing.error and missing.upo_path is None
+    assert jpk.status(reference="REF1")[0].status == "accepted"
+    recovered = repo.get_by_reference("REF1")
+    assert recovered.error is None
+    assert Path(recovered.upo_path).read_bytes() == b"<UPO/>"
+    assert len(uploads) == 1
 
 
 def test_a4_known_pre_finish_error_allows_retry(local_mf, monkeypatch):

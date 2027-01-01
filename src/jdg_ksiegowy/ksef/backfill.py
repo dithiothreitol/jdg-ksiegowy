@@ -40,27 +40,30 @@ class BackfillResult:
     conflicts: dict[str, str]
 
 
-def _apply_match(
-    repo: InvoiceRepository, inv: Invoice, match: BackfillMatch, xml: bytes, client: KSeFClient
+def apply_match(
+    repo: InvoiceRepository, inv: Invoice, match: BackfillMatch, xml: bytes, *, nip: str, env: str
 ) -> None:
+    if match.invoice_number != inv.number or (inv.ksef_env and inv.ksef_env != env):
+        raise ValueError("Niezgodny numer faktury lub środowisko KSeF.")
+    check_ksef_number(match.ksef_number)
     # Stary dokument pozostaje dostępny do momentu zatwierdzenia zapisu w bazie.
     docx = None
     if inv.docx_path:
         original = Path(inv.docx_path)
         docx = original.with_name(f"{original.stem}_ksef_{uuid4().hex}.docx")
         numbered = inv.model_copy(update={"ksef_number": match.ksef_number})
-        url = verification_url(client.nip, inv.issue_date, xml, client.env)
+        url = verification_url(nip, inv.issue_date, xml, env)
         with TemporaryDirectory(dir=original.parent) as temp:
             staged = Path(temp) / "invoice.docx"
             generate_invoice_docx(numbered, staged, qr_url=url)
             staged.replace(docx)
     if read_verified_xml(inv) != xml:
         raise ValueError("Zmieniono XML podczas uzgadniania numeru KSeF.")
-    repo.set_ksef_number(
+    repo.publish_ksef_number(
         inv,
         match.ksef_number,
         match.acquired_at,
-        env=client.env,
+        env=env,
         xml_sha256=sha256(xml).hexdigest(),
         docx_path=str(docx) if docx else None,
     )
@@ -124,7 +127,7 @@ def backfill_ksef_numbers(
         match = BackfillMatch(inv.number, meta.ksef_number, meta.acquisition_date)
         if apply:
             try:
-                _apply_match(repo, inv, match, xml, client)
+                apply_match(repo, inv, match, xml, nip=client.nip, env=client.env)
             except (OSError, ValueError) as exc:
                 conflicts[inv.number] = str(exc)
                 continue
