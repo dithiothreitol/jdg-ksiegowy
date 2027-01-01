@@ -246,7 +246,7 @@ async def test_timeout_after_repeated_inprogress(respx_mock, auth):
     respx_mock.put(BLOB_URL).mock(return_value=httpx.Response(201))
     respx_mock.post(f"{TEST_BASE}/api/Storage/FinishUpload").mock(return_value=httpx.Response(200))
     respx_mock.get(f"{TEST_BASE}/api/Storage/Status/SLOW").mock(
-        return_value=httpx.Response(200, json={"Code": 300})
+        return_value=httpx.Response(200, json={"Code": 120})
     )
 
     client = _build_client()

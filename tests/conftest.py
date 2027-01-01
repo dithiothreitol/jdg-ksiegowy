@@ -26,6 +26,8 @@ os.environ["KSEF_TOKEN"] = ""
 os.environ["MF_ENV"] = "test"
 os.environ["MF_PESEL"] = ""
 os.environ["MF_PRIOR_INCOME"] = "0"
+os.environ["MF_UPO_CERT_TEST"] = ""
+os.environ["MF_UPO_CERT_PROD"] = ""
 os.environ["ANTHROPIC_API_KEY"] = ""
 os.environ["GCAL_ENABLED"] = "false"
 # Gra Powiatowka: testy nigdy nie lacza sie z prawdziwa gra (adres i token ustawia test)

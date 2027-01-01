@@ -32,6 +32,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import httpx
+from lxml import etree
 
 from jdg_ksiegowy.config import DATA_DIR, settings
 from jdg_ksiegowy.mf_gateway.auth import AuthorizationData, build_authorization_xml
@@ -47,7 +48,7 @@ from jdg_ksiegowy.mf_gateway.metadata import (
     DocumentMetadata,
     build_init_upload_xml,
     encrypted_filename_for,
-    extract_jpk_form_code,
+    extract_jpk_metadata,
 )
 from jdg_ksiegowy.mf_gateway.public_key import MFPublicKeyRegistry
 
@@ -122,7 +123,9 @@ class MFGatewayClient:
         xml_filename: str,
     ) -> bytes:
         """Zbuduj kompletny dokument InitUpload XML z zaszyfrowanym AuthData."""
-        form_code, system_code, schema_version = extract_jpk_form_code(payload.plaintext)
+        form_code, system_code, schema_version, document_type = extract_jpk_metadata(
+            payload.plaintext
+        )
 
         # AuthData: DaneAutoryzujace XML -> AES-CBC tym samym kluczem i IV co JPK
         # (spec 5.4 sekcja 1.3.2: "ten sam klucz"; IV nie-prepended bo IV jest
@@ -147,6 +150,7 @@ class MFGatewayClient:
             encrypted_aes_key_b64=base64.b64encode(payload.encrypted_aes_key).decode("ascii"),
             iv_b64=base64.b64encode(payload.iv).decode("ascii"),
             auth_data_b64=auth_data_b64,
+            document_type=document_type,
         )
 
     async def submit(
@@ -238,11 +242,12 @@ class MFGatewayClient:
             elapsed = 0
             while True:
                 result = await self._status_once(http, reference_number)
-                if not result.pending or elapsed >= timeout_sec:
+                if not result.pending or result.error or elapsed >= timeout_sec:
                     break
-                await asyncio.sleep(poll_interval)
-                elapsed += poll_interval
-        if result.pending:
+                delay = min(max(1, poll_interval), timeout_sec - elapsed)
+                await asyncio.sleep(delay)
+                elapsed += delay
+        if result.pending and not result.error:
             result.error = f"timeout_after_{timeout_sec}s"
         return result
 
@@ -269,6 +274,8 @@ class MFGatewayClient:
                 raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:500]}")
         data = resp.json()
         ref_num = data["ReferenceNumber"]
+        if not isinstance(ref_num, str) or not ref_num or ref_num != ref_num.strip():
+            raise ValueError("Nieprawidłowa referencja MF w odpowiedzi InitUploadSigned.")
         targets = []
         for item in data.get("RequestToUploadFileList", []):
             headers = {h["Key"]: h["Value"] for h in item.get("HeaderList", [])}
@@ -309,33 +316,61 @@ class MFGatewayClient:
         resp.raise_for_status()
 
     async def _status_once(self, http: httpx.AsyncClient, reference_number: str) -> SubmitResult:
-        resp = await http.get(f"/api/Storage/Status/{reference_number}")
+        def unknown(reason: str) -> SubmitResult:
+            return SubmitResult(
+                success=False, reference_number=reference_number, error=reason, pending=True
+            )
+
+        try:
+            resp = await http.get(f"/api/Storage/Status/{reference_number}")
+        except httpx.HTTPError:
+            return unknown("status_transport_error")
         if resp.status_code != 200:
             # Blad transportu, nie decyzja MF o dokumencie — status nadal nieznany.
+            return unknown(f"status_http_{resp.status_code}")
+        try:
+            data = resp.json()
+        except ValueError:
+            return unknown("status_invalid_json")
+        if not isinstance(data, dict):
+            return unknown("status_invalid_code")
+        if data.get("ReferenceNumber") not in (None, reference_number):
+            return unknown("status_reference_mismatch")
+        # W specyfikacji MF 5.6.0 tabela podaje String, a przykład liczbę.
+        code = data.get("Code")
+        if isinstance(code, str) and len(code) == 3 and code.isascii() and code.isdigit():
+            code = int(code)
+        if type(code) is not int or not 100 <= code < 500:
+            return unknown("status_invalid_code")
+        if code in (300, 407, 411):
+            reason = (
+                "Nieprawidłowy numer referencyjny. Uzgodnij wynik w MF."
+                if code == 300
+                else "MF zgłosiło duplikat. Uzgodnij pierwotną deklarację przed ponowieniem."
+            )
+            description = data.get("Description")
             return SubmitResult(
                 success=False,
                 reference_number=reference_number,
-                status_code=resp.status_code,
-                error=f"status_http_{resp.status_code}",
+                status_code=code,
                 pending=True,
+                error=f"{reason} {description}" if isinstance(description, str) else reason,
             )
-        data = resp.json()
-        code = data.get("Code")
         if code == 200:
             return SubmitResult(
                 success=True,
                 reference_number=reference_number,
                 status_code=200,
-                upo_base64=data.get("Upo"),
+                upo_base64=data["Upo"] if isinstance(data.get("Upo"), str) else None,
             )
-        if code is not None and code >= 400:
+        if code >= 400:
             return SubmitResult(
                 success=False,
                 reference_number=reference_number,
                 status_code=code,
-                error=data.get("Description") or f"mf_error_{code}",
+                error=str(data.get("Description") or f"mf_error_{code}"),
             )
-        # 100 / 300 — w toku
+        # Brak ostatecznej decyzji.
         return SubmitResult(
             success=False, reference_number=reference_number, status_code=code, pending=True
         )
@@ -349,11 +384,20 @@ class MFGatewayClient:
         Jesli content zaczyna sie od '<?xml' — zapisz bezposrednio;
         w innym przypadku sprobuj zdekodowac base64 (zgodnosc wsteczna).
         """
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        stripped = upo_content.lstrip()
-        if stripped.startswith("<?xml") or stripped.startswith("<"):
-            output_path.write_text(upo_content, encoding="utf-8")
+        stripped = upo_content.lstrip("\ufeff \t\r\n")
+        if stripped.startswith("<"):
+            content = upo_content.encode("utf-8")
         else:
-            cleaned = "".join(upo_content.split())
-            output_path.write_bytes(base64.b64decode(cleaned.encode("ascii", "ignore")))
+            content = base64.b64decode("".join(upo_content.split()), validate=True)
+        try:
+            root = etree.fromstring(
+                content, etree.XMLParser(resolve_entities=False, no_network=True)
+            )
+        except etree.XMLSyntaxError as exc:
+            raise ValueError("Niepoprawny XML UPO.") from exc
+        if root.getroottree().docinfo.doctype or etree.QName(root).localname.lower() == "html":
+            raise ValueError("Nieoczekiwany format UPO.")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with output_path.open("xb") as stream:
+            stream.write(content)
         return output_path

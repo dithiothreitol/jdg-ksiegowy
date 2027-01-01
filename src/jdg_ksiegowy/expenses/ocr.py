@@ -94,7 +94,10 @@ def clean_text(value: str) -> str:
 
 def _amount(raw: str, field: str) -> Decimal:
     try:
-        return Decimal(raw.replace(" ", "").replace(",", "."))
+        value = Decimal(raw.replace(" ", "").replace(",", "."))
+        if not value.is_finite() or value.copy_abs() >= Decimal("92233720368547758.08"):
+            raise InvalidOperation
+        return value
     except InvalidOperation:
         raise OCRError(f"OCR: nieczytelna kwota w polu {field}: {raw!r}") from None
 
@@ -104,7 +107,7 @@ def to_expense(extraction: InvoiceExtraction, source: str) -> ExtractedExpense:
         issue = date.fromisoformat(extraction.issue_date)
     except ValueError:
         raise OCRError(f"OCR: nieczytelna data wystawienia: {extraction.issue_date!r}") from None
-    country = (extraction.seller_country or "PL").upper()[:2]
+    country = clean_text(extraction.seller_country).upper()
     nip = re.sub(r"[\s-]", "", extraction.seller_nip)
     if country == "PL":
         nip = nip.removeprefix("PL")
@@ -116,9 +119,9 @@ def to_expense(extraction: InvoiceExtraction, source: str) -> ExtractedExpense:
         document_number=clean_text(extraction.document_number),
         issue_date=issue,
         total_net=_amount(extraction.total_net, "total_net"),
-        total_vat=_amount(extraction.total_vat or "0", "total_vat"),
+        total_vat=_amount(extraction.total_vat, "total_vat"),
         total_gross=gross,
-        vat_rate=_amount(extraction.vat_rate or "23", "vat_rate"),
+        vat_rate=_amount(extraction.vat_rate, "vat_rate"),
         description=clean_text(extraction.description)[:100],
         category=extraction.category,
         source=source,
@@ -128,18 +131,29 @@ def to_expense(extraction: InvoiceExtraction, source: str) -> ExtractedExpense:
 def check_extraction(e: ExtractedExpense, today: date | None = None) -> list[str]:
     """Deterministyczne kontrole odczytu; pusta lista = brak zastrzezen."""
     problems = []
+    if not e.seller_name or not e.seller_nip:
+        problems.append("Brak nazwy lub identyfikatora sprzedawcy")
+    if not re.fullmatch(r"[A-Z]{2}", e.seller_country):
+        problems.append("Sprawdź kod kraju sprzedawcy")
     if e.seller_country == "PL" and not validate_nip(e.seller_nip):
         problems.append(f"NIP sprzedawcy {e.seller_nip!r} ma nieprawidłową sumę kontrolną")
-    if e.total_gross is not None and abs(e.total_net + e.total_vat - e.total_gross) > Decimal(
-        "0.01"
-    ):
+    if e.total_gross is None:
+        problems.append("Brak kwoty brutto")
+    elif e.total_net + e.total_vat != e.total_gross:
         problems.append(f"Netto {e.total_net} + VAT {e.total_vat} != brutto {e.total_gross}")
-    expected_vat = (e.total_net * e.vat_rate / 100).quantize(Decimal("0.01"))
-    if e.total_vat and abs(expected_vat - e.total_vat) > Decimal("0.05"):
-        problems.append(
-            f"VAT {e.total_vat} nie pasuje do stawki {e.vat_rate}% (oczekiwano ok. "
-            f"{expected_vat}) — faktura wielostawkowa?"
-        )
+    if any(v != v.quantize(Decimal("0.01")) for v in (e.total_net, e.total_vat, e.vat_rate)):
+        problems.append("Kwota lub stawka ma więcej niż dwa miejsca dziesiętne")
+    if not 0 <= e.vat_rate <= 100:
+        problems.append("Nieprawidłowa stawka VAT")
+    else:
+        expected_vat = (e.total_net * e.vat_rate / 100).quantize(Decimal("0.01"))
+        if abs(expected_vat - e.total_vat) > Decimal("0.05") or (
+            (expected_vat == 0) != (e.total_vat == 0)
+        ):
+            problems.append(
+                f"VAT {e.total_vat} nie pasuje do stawki {e.vat_rate}% (oczekiwano ok. "
+                f"{expected_vat}) — faktura wielostawkowa?"
+            )
     if e.issue_date > (today or date.today()):
         problems.append(f"Data wystawienia {e.issue_date} jest w przyszłości")
     if not e.document_number:

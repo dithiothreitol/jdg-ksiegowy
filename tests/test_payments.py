@@ -118,7 +118,7 @@ class TestParseBankCSV:
 def test_contract_invoice_number_with_hex_prefix_matches():
     """Numery faktur z kontraktow maja prefiks K + 8 znakow hex (np. Kab12cd34)."""
     inv = _inv("Kab12cd34/04/2026", Decimal("1230"), date(2026, 4, 30))
-    row = BankRow(date(2026, 5, 20), Decimal("1"), "Zaplata Kab12cd34/04/2026")
+    row = BankRow(date(2026, 5, 20), Decimal("1230"), "Zaplata Kab12cd34/04/2026")
     assert match_payments([row], [inv]).matched[0][1].number == "Kab12cd34/04/2026"
 
 

@@ -14,6 +14,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
+from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
@@ -185,6 +186,12 @@ def _etd(tag: str) -> str:
     return f"{{{ETD}}}{tag}"
 
 
+class V7mScope(StrEnum):
+    FULL = "full"
+    RECORDS = "records"
+    DECLARATION = "declaration"
+
+
 def generate_jpk_v7m(
     invoices: list[Invoice],
     month: int,
@@ -193,6 +200,7 @@ def generate_jpk_v7m(
     expenses: list[Expense] | None = None,
     correction_reason: str | None = None,
     carry_forward: Decimal = ZERO,
+    scope: V7mScope = V7mScope.FULL,
 ) -> str:
     """JPK_V7M(3) za miesiac.
 
@@ -202,7 +210,15 @@ def generate_jpk_v7m(
         expenses: faktury zakupu okresu (wg daty wplywu).
         correction_reason: uzasadnienie korekty (P_ORDZU).
         carry_forward: nadwyzka z poprzedniej deklaracji (P_39).
+        scope: części JPK objęte korektą.
     """
+    scope = V7mScope(scope)
+    if scope != V7mScope.FULL and not correction:
+        raise ValueError("Ograniczenie zakresu JPK_V7M wymaga korekty (--correction).")
+    if scope == V7mScope.RECORDS and correction_reason:
+        raise ValueError(
+            "P_ORDZU należy do deklaracji. Pomiń --reason przy korekcie samej ewidencji."
+        )
     expenses = expenses or []
     seller = settings.seller
     _require_seller_fields(seller)
@@ -271,6 +287,11 @@ def generate_jpk_v7m(
     ctrl_zak = etree.SubElement(ewidencja, _ns("ZakupCtrl"))
     etree.SubElement(ctrl_zak, _ns("LiczbaWierszyZakupow")).text = str(len(deductible))
     _add_decimal(ctrl_zak, "PodatekNaliczony", deductible_vat(deductible))
+
+    if scope == V7mScope.RECORDS:
+        root.remove(deklaracja)
+    elif scope == V7mScope.DECLARATION:
+        root.remove(ewidencja)
 
     return etree.tostring(root, xml_declaration=True, encoding="UTF-8", pretty_print=True).decode(
         "utf-8"

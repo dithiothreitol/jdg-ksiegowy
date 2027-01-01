@@ -161,6 +161,16 @@ def test_backfill_matches_by_invoice_number(isolated_db, tmp_path):
     assert repo.get("A1/10/2026").ksef_number is None  # podglad nic nie zapisuje
     assert calls == [(date(2026, 10, 1), date(2026, 11, 13), "seller")]
 
+    class MalformedBatch(FakeClient):
+        def query_metadata(self, *args, **kwargs):
+            return super().query_metadata(*args, **kwargs) + [
+                SimpleNamespace(invoice_number="A2/10/2026", ksef_number="invalid")
+            ]
+
+    with pytest.raises(ValueError, match="numer KSeF"):
+        backfill_ksef_numbers(MalformedBatch(), repo, today=date(2026, 11, 13), apply=True)
+    assert repo.get("A1/10/2026").ksef_number is None
+
     backfill_ksef_numbers(FakeClient(), repo, today=date(2026, 11, 13), apply=True)
     inv = repo.get("A1/10/2026")
     assert inv.ksef_number == KSEF_NUMBER and inv.ksef_acquired_at == acquired

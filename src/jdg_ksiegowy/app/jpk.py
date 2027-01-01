@@ -8,12 +8,14 @@ dokonczy sprawdzanie bez ponownej wysylki.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import ClassVar
+from uuid import uuid4
 
 from lxml import etree
 from pydantic import BaseModel
@@ -31,34 +33,41 @@ from jdg_ksiegowy.app.errors import (
 from jdg_ksiegowy.config import DATA_DIR, settings
 from jdg_ksiegowy.mf_gateway.auth import AuthorizationData
 from jdg_ksiegowy.mf_gateway.client import MFGatewayClient, SubmitResult
+from jdg_ksiegowy.mf_gateway.upo import UpoVerification, verify_receipt
 from jdg_ksiegowy.registry.repository import (
-    ACTIVE_FILINGS,
-    ExpenseRepository,
+    DUPLICATE_CODES,
     Filing,
     FilingRepository,
     InvoiceRepository,
     SubmissionConflictError,
+    matched_duplicates,
+    normalize_request_id,
+    requires_reconciliation,
+    submission_history,
 )
-from jdg_ksiegowy.tax.ewp import save_jpk_ewp
+from jdg_ksiegowy.tax.ewp import generate_jpk_ewp
+from jdg_ksiegowy.tax.filing import Form, JpkFacts, latest_declaration, read_facts, recorded_facts
+from jdg_ksiegowy.tax.income import income_date
 from jdg_ksiegowy.tax.jpk import (
     SellerDataMissingError,
+    V7mScope,
+    generate_jpk_v7m,
     period_fields,
-    save_jpk_v7m,
     settle_vat,
 )
 from jdg_ksiegowy.tax.validation import schema_name, validate_jpk
 from jdg_ksiegowy.tax.vat_period import VatLedger, previous
 
-Form = Literal["JPK_V7M", "JPK_EWP"]
 JPK_DIR_NAME = "jpk"
 STATUS_WAIT_DEFAULT = 600
 
 
 class JpkBuildResult(BaseModel):
     form: Form
+    scope: str | None = None
     year: int
     month: int | None
-    purpose: int  # 1 = zlozenie, 2 = korekta
+    purpose: int  # 0 = na żądanie, 1 = złożenie, 2 = korekta
     correction_no: int
     file_path: str
     invoice_count: int
@@ -86,8 +95,48 @@ def _next_correction_path(stem: str) -> tuple[int, Path]:
     return n, _jpk_dir() / f"{stem}_K{n}.xml"
 
 
+def _build_path(stem: str, correction: bool) -> tuple[int, Path]:
+    # Nie odtwarzaj pod starą nazwą także brakujących dowodów historycznych.
+    reserved = {Path(f.file_path).resolve() for f in FilingRepository().list()}
+    if correction:
+        n, path = _next_correction_path(stem)
+        while path.resolve() in reserved:
+            n += 1
+            path = _jpk_dir() / f"{stem}_K{n}.xml"
+        return n, path
+    path = _jpk_dir() / f"{stem}.xml"
+    version = 1
+    while path.exists() or path.resolve() in reserved:
+        version += 1
+        path = _jpk_dir() / f"{stem}_v{version}.xml"
+    return 0, path
+
+
+def _write_new(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with path.open("xb") as stream:
+            stream.write(data)
+    except FileExistsError as exc:
+        raise ConflictError(f"Plik {path.name} już istnieje. Ponów generowanie.") from exc
+
+
+def _submission_copy(xml: bytes, digest: str, env: str) -> Path:
+    path = _jpk_dir() / "submitted" / env / f"{digest}.xml"
+    if not path.exists():
+        _write_new(path, xml)
+    if path.read_bytes() != xml:
+        raise ConflictError("Zapisana kopia zgłoszenia JPK jest niezgodna z wysyłanym plikiem.")
+    return path.resolve()
+
+
 def build_v7m(
-    year: int, month: int, *, correction: bool = False, reason: str | None = None
+    year: int,
+    month: int,
+    *,
+    correction: bool = False,
+    reason: str | None = None,
+    scope: V7mScope = V7mScope.FULL,
 ) -> JpkBuildResult:
     """Wygeneruj JPK_V7M za miesiac z rejestru i zwaliduj go wzgledem XSD MF."""
     if reason and not correction:
@@ -95,27 +144,36 @@ def build_v7m(
             "Uzasadnienie (P_ORDZU) dotyczy tylko korekty", hint="Dodaj --correction."
         )
     invoices = InvoiceRepository().list(year=year, month=month, by="sale_date")
-    expenses = ExpenseRepository().list(year=year, month=month)
+    ledger = VatLedger.load(env=settings.mf.env)
+    expenses = ledger.period_expenses((year, month))
     stem = f"JPK_V7M_{year}_{month:02d}"
-    number, path = _next_correction_path(stem) if correction else (0, _jpk_dir() / f"{stem}.xml")
-    carry = VatLedger.load().carry_forward((year, month))
+    number, path = _build_path(stem, correction)
+    include_declaration = scope != V7mScope.RECORDS
+    carry = ledger.carry_forward((year, month)) if include_declaration else Decimal(0)
     with _domain_errors():
-        save_jpk_v7m(
+        xml = generate_jpk_v7m(
             invoices,
             month,
             year,
-            path,
             correction=number,
             expenses=expenses,
             correction_reason=reason,
             carry_forward=carry,
+            scope=scope,
         )
+    _write_new(path, xml.encode("utf-8"))
     sales_vat = sum((i.total_vat for i in invoices), Decimal("0"))
     settlement = settle_vat(period_fields(invoices, expenses), expenses, carry)
     check = validate_jpk(path.read_bytes())
-    audit("jpk.build", str(path.name), "ok" if check.valid else "error", {"valid": check.valid})
+    audit(
+        "jpk.build",
+        str(path.name),
+        "ok" if check.valid else "error",
+        {"valid": check.valid, "scope": scope},
+    )
     return JpkBuildResult(
         form="JPK_V7M",
+        scope=scope,
         year=year,
         month=month,
         purpose=2 if correction else 1,
@@ -125,11 +183,11 @@ def build_v7m(
         expense_count=len(expenses),
         sales_net=sum((i.total_net for i in invoices), Decimal("0")),
         sales_vat=sales_vat,
-        vat_carry_forward=carry,
-        vat_due=settlement.nalezny,
-        vat_deductible=settlement.naliczony,
-        vat_to_pay=settlement.to_pay,
-        vat_surplus=settlement.nadwyzka,
+        vat_carry_forward=carry if include_declaration else None,
+        vat_due=settlement.nalezny if include_declaration else None,
+        vat_deductible=settlement.naliczony if include_declaration else None,
+        vat_to_pay=settlement.to_pay if include_declaration else None,
+        vat_surplus=settlement.nadwyzka if include_declaration else None,
         xsd_valid=check.valid,
         xsd_errors=check.errors[:10],
     )
@@ -147,21 +205,54 @@ def _domain_errors() -> Iterator[None]:
 
 
 def build_ewp(
-    year: int, *, ryczalt_rate: Decimal | None = None, correction: bool = False
+    year: int,
+    *,
+    ryczalt_rate: Decimal | None = None,
+    correction: bool = False,
+    on_request: bool = False,
+    date_from: date | None = None,
+    date_to: date | None = None,
 ) -> JpkBuildResult:
-    """Wygeneruj roczna ewidencje przychodow JPK_EWP (rok wg daty uzyskania przychodu)."""
+    """Ewidencja roczna lub wskazany okres na żądanie według daty przychodu."""
+    request_period = None
+    if on_request:
+        if correction or date_from is None or date_to is None:
+            raise InvalidInputError("Podaj obie daty żądania bez opcji --correction.")
+        if date_from > date_to or date_from.year != year or date_to.year != year:
+            raise InvalidInputError(
+                "Daty żądania muszą być uporządkowane i należeć do wskazanego roku."
+            )
+        request_period = (date_from, date_to)
+    elif date_from is not None or date_to is not None:
+        raise InvalidInputError("Zakres dat wymaga jawnego wyboru --on-request.")
     invoices = InvoiceRepository().list(year=year, by="income")
     stem = f"JPK_EWP_{year}"
-    number, path = _next_correction_path(stem) if correction else (0, _jpk_dir() / f"{stem}.xml")
+    if request_period:
+        start, end = request_period
+        invoices = [inv for inv in invoices if start <= income_date(inv) <= end]
+        if not invoices:
+            raise InvalidInputError(
+                "Brak pozycji w okresie żądania. XSD EWP wymaga dodatniej liczby wierszy."
+            )
+        stem = f"JPK_EWP_JPKAH_{start}_{end}"
+    number, path = _build_path(stem, correction)
     with _domain_errors():
-        save_jpk_ewp(invoices, year, path, ryczalt_rate=ryczalt_rate, correction=number)
+        xml = generate_jpk_ewp(
+            invoices,
+            year,
+            ryczalt_rate=ryczalt_rate,
+            correction=number,
+            request_period=request_period,
+        )
+    _write_new(path, xml.encode("utf-8"))
     check = validate_jpk(path.read_bytes())
     revenue = sum((i.total_net for i in invoices), Decimal("0"))
     return JpkBuildResult(
         form="JPK_EWP",
+        scope="on_request" if on_request else None,
         year=year,
         month=None,
-        purpose=2 if correction else 1,
+        purpose=0 if on_request else (2 if correction else 1),
         correction_no=number,
         file_path=str(path),
         invoice_count=len(invoices),
@@ -181,10 +272,18 @@ class ValidationView(BaseModel):
     errors: list[str]
 
 
+def _read_file(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError as e:
+        raise NotFoundError(f"Plik nie istnieje: {path}") from e
+
+
 def validate_file(path: Path) -> ValidationView:
-    if not path.exists():
-        raise NotFoundError(f"Plik nie istnieje: {path}")
-    xml = path.read_bytes()
+    return _validate_xml(path, _read_file(path))
+
+
+def _validate_xml(path: Path, xml: bytes) -> ValidationView:
     try:
         name = schema_name(xml)
         result = validate_jpk(xml, name)
@@ -203,75 +302,82 @@ class FilingView(BaseModel):
         "period",
         "form",
         "purpose",
+        "scope",
+        "request_id",
         "env",
         "status",
+        "duplicate_of",
         "reference_number",
+        "upo_path",
+        "upo_verification",
+        "error",
     )
 
     id: int
     form: str
     period: str
     purpose: int
+    scope: str | None = None
     env: str
     status: str
     reference_number: str | None
     status_code: int | None
+    duplicate_of: int | None = None
+    request_id: str | None = None
     upo_path: str | None
+    upo_verification: UpoVerification
     error: str | None
     file_path: str
     submitted_at: datetime | None
     updated_at: datetime | None
 
     @classmethod
-    def of(cls, f: Filing) -> FilingView:
+    def of(cls, f: Filing, original: Filing | None = None) -> FilingView:
+        receipt = f.upo_path
+        error = f.error
+        scope: str | None = None
+        period = _period(f.year, f.month)
+        if f.form == "JPK_V7M" or f.purpose == 0:
+            try:
+                facts = recorded_facts(f)
+                scope = facts.scope
+                if f.purpose == 0 and facts.income_period:
+                    scope = "on_request"
+                    period = " – ".join(day.isoformat() for day in facts.income_period)
+            except (ConflictError, ConfigMissingError):
+                # Odczyt decyzji MF i odzyskanie UPO działają także przy utracie XML.
+                pass
+        if f.shared_reference:
+            error = "Niejednoznaczna referencja MF. Uzgodnij historię wysyłek."
+        if f.status == "accepted" and (not receipt or not Path(receipt).is_file()):
+            receipt = None
+            error = error or "Brak lokalnego UPO. Sprawdź referencję i ponów jpk status."
         return cls(
             id=f.id,
             form=f.form,
-            period=_period(f.year, f.month),
+            period=period,
             purpose=f.purpose,
+            scope=scope,
             env=f.env,
             status=f.status,
             reference_number=f.reference_number,
             status_code=f.status_code,
-            upo_path=f.upo_path,
-            error=f.error,
+            duplicate_of=original.id if original else None,
+            request_id=f.request_id,
+            upo_path=receipt,
+            upo_verification=verify_receipt(receipt, f.env, f.reference_number),
+            error=error,
             file_path=f.file_path,
             submitted_at=f.submitted_at,
             updated_at=f.updated_at,
         )
 
 
-class _JpkFacts(BaseModel):
-    form: Form
-    year: int
-    month: int | None
-    purpose: int
-    totals: dict[str, str]
-
-
-def _facts(xml: bytes) -> _JpkFacts:
-    root = etree.fromstring(xml)
-    form: Form = "JPK_EWP" if schema_name(xml).startswith("JPK_EWP") else "JPK_V7M"
-    purpose = int(root.findtext(".//{*}Naglowek/{*}CelZlozenia") or "1")
-    if form == "JPK_V7M":
-        year = int(root.findtext(".//{*}Naglowek/{*}Rok") or 0)
-        month: int | None = int(root.findtext(".//{*}Naglowek/{*}Miesiac") or 0)
-        totals = {
-            tag: root.findtext(f".//{{*}}PozycjeSzczegolowe/{{*}}{tag}") or "0"
-            for tag in ("P_38", "P_48", "P_51", "P_62")
-        }
-    else:
-        year = int((root.findtext(".//{*}Naglowek/{*}DataOd") or "0")[:4])
-        month = None
-        totals = {"SumaPrzychodow": root.findtext(".//{*}EWPCtrl/{*}SumaPrzychodow") or "0"}
-    return _JpkFacts(form=form, year=year, month=month, purpose=purpose, totals=totals)
-
-
 def _period(year: int, month: int | None) -> str:
     return f"{year}-{month:02d}" if month else str(year)
 
 
-def _compared(repo: FilingRepository, facts: _JpkFacts, env: str) -> dict[str, str] | str:
+def _compared(repo: FilingRepository, facts: JpkFacts, env: str) -> dict[str, str] | str:
     """Obowiazujaca deklaracja do porownania: korygowana (korekta) albo za poprzedni okres."""
     if facts.purpose == 2:
         year, month = facts.year, facts.month
@@ -282,19 +388,21 @@ def _compared(repo: FilingRepository, facts: _JpkFacts, env: str) -> dict[str, s
     accepted = [
         f
         for f in repo.list(form=facts.form, year=year, month=month)
-        if f.env == env and f.status == "accepted"
+        if f.env == env and f.status == "accepted" and f.purpose != 0
     ]
     if not accepted:
         return f"brak przyjętej deklaracji za {_period(year, month)}"
-    filing = accepted[0]  # lista od najnowszych: obowiazuje ostatnia przyjeta
-    path = Path(filing.file_path)
-    if not path.exists():
-        return f"brak pliku przyjętej deklaracji za {_period(year, month)}: {path}"
-    before = _facts(path.read_bytes()).totals
+    filing, prior = latest_declaration(accepted)
+    before = prior.totals
     kind = " (korekta)" if filing.purpose == 2 else ""
     filed = filing.submitted_at or filing.created_at
     return {
         "deklaracja": f"{_period(year, month)}{kind}, złożona {filed:%Y-%m-%d}",
+        **(
+            {"zakres": " – ".join(day.isoformat() for day in prior.income_period)}
+            if prior.income_period
+            else {}
+        ),
         **{
             tag: with_change(Decimal(before[tag]), Decimal(now))
             for tag, now in facts.totals.items()
@@ -302,12 +410,77 @@ def _compared(repo: FilingRepository, facts: _JpkFacts, env: str) -> dict[str, s
     }
 
 
-def _registry_note(facts: _JpkFacts) -> str | None:
+def _records_summary(facts: JpkFacts, history: list[Filing]) -> dict[str, object]:
+    """Korekta ewidencji nie zmienia kwot zadeklarowanych w P_*."""
+    assert facts.records is not None
+    accepted = [f for f in history if f.status == "accepted"]
+    if not accepted:
+        raise InvalidInputError("Brak przyjętej części deklaracyjnej do porównania z ewidencją.")
+    declaration, prior = latest_declaration(accepted)
+    for filing in accepted:
+        previous_facts = prior if filing.id == declaration.id else recorded_facts(filing)
+        records = previous_facts.records
+        if records is not None:
+            break
+    else:
+        raise ConflictError("Brak przyjętej ewidencji do sprawdzenia zakresu korekty.")
+    if facts.records.amounts != records.amounts:
+        raise ConflictError(
+            "Zmieniły się sumy pól K_* względem przyjętej ewidencji.",
+            hint="Sprawdź wpływ zmiany na deklarację. W razie potrzeby skoryguj obie części.",
+        )
+    return {
+        "zakres": "ewidencja",
+        **facts.records.controls,
+        "poprzednio": {"ewidencja_id": filing.id, **records.controls},
+        "deklaracja_bez_zmian": {"id": declaration.id, **prior.totals},
+    }
+
+
+def _records_note(facts: JpkFacts, env: str) -> str | None:
+    """Zgoda dotyczy również różnic z aktualnymi wierszami rejestru."""
+    assert facts.records is not None and facts.month is not None
+    invoices = InvoiceRepository().list(year=facts.year, month=facts.month, by="sale_date")
+    costs = VatLedger.load(env=env).period_expenses((facts.year, facts.month))
+    purchases = [e for e in costs if e.vat_deduction_pct > 0]
+    with _domain_errors():
+        expected = period_fields(invoices, costs)
+    expected["K_42"] = sum((e.deductible_net for e in purchases), Decimal(0))
+    expected["K_43"] = sum((e.deductible_vat for e in purchases), Decimal(0))
+    expected["LiczbaWierszySprzedazy"] = Decimal(
+        len(invoices) + sum(1 for e in costs if e.reverse_charge)
+    )
+    expected["LiczbaWierszyZakupow"] = Decimal(len(purchases))
+    actual = dict(facts.records.amounts)
+    for key in ("LiczbaWierszySprzedazy", "LiczbaWierszyZakupow"):
+        actual[key] = Decimal(facts.records.controls[key])
+    differences = [
+        f"{key} {actual.get(key, 0)} zamiast {expected.get(key, 0)}"
+        for key in sorted(actual.keys() | expected.keys())
+        if actual.get(key, 0) != expected.get(key, 0)
+    ]
+    return "Różnice ewidencji względem rejestru: " + ", ".join(differences) if differences else None
+
+
+def _registry_note(facts: JpkFacts, env: str) -> str | None:
     """Rozbieznosc kwot pliku z rejestrem, np. deklaracja zerowa mimo faktur za okres."""
-    if facts.month is None:  # JPK_EWP: tylko porownanie z poprzednim rokiem
-        return None
-    s = VatLedger.load().settlement((facts.year, facts.month))
-    expected = {"P_38": s.nalezny, "P_48": s.naliczony, "P_51": s.to_pay, "P_62": s.nadwyzka}
+    if facts.income_period:
+        start, end = facts.income_period
+        invoices = [
+            inv
+            for inv in InvoiceRepository().list(year=facts.year, by="income")
+            if start <= income_date(inv) <= end
+        ]
+        expected = {
+            "SumaPrzychodow": sum((inv.total_net for inv in invoices), Decimal(0)),
+            "LiczbaWierszy": Decimal(len(invoices)),
+        }
+        command = "jdg jpk build-ewp"
+    else:
+        assert facts.month is not None
+        s = VatLedger.load(env=env).settlement((facts.year, facts.month))
+        expected = {"P_38": s.nalezny, "P_48": s.naliczony, "P_51": s.to_pay, "P_62": s.nadwyzka}
+        command = "jdg jpk build"
     diffs = [
         f"{tag} {facts.totals[tag]} zamiast {value}"
         for tag, value in expected.items()
@@ -317,7 +490,7 @@ def _registry_note(facts: _JpkFacts) -> str | None:
         return None
     return (
         f"Kwoty w pliku różnią się od rejestru za {_period(facts.year, facts.month)}: "
-        f"{', '.join(diffs)}. Przebuduj plik (`jdg jpk build`) albo uzupełnij rejestr."
+        f"{', '.join(diffs)}. Przebuduj plik (`{command}`) albo uzupełnij rejestr."
     )
 
 
@@ -339,63 +512,98 @@ def _authorization() -> AuthorizationData:
             f"Brak danych autoryzujących bramki MF: {', '.join(missing)}",
             hint="Uzupełnij .env; MF_PRIOR_INCOME = przychód z PIT za rok N-2 (0 gdy brak).",
         )
-    return AuthorizationData(
-        nip=s.nip,
-        pesel=mf.pesel,
-        first_name=s.first_name,
-        last_name=s.last_name,
-        birth_date=date.fromisoformat(s.birth_date),
-        prior_year_income=mf.prior_income,
-    )
+    try:
+        born = date.fromisoformat(s.birth_date)
+    except ValueError:
+        raise ConfigMissingError(
+            "Nieprawidłowa SELLER_BIRTH_DATE. Wpisz datę RRRR-MM-DD."
+        ) from None
+    if not mf.prior_income.is_finite() or mf.prior_income < 0:
+        raise ConfigMissingError("MF_PRIOR_INCOME musi być nieujemną kwotą.")
+    try:
+        return AuthorizationData(
+            nip=s.nip,
+            pesel=mf.pesel,
+            first_name=s.first_name,
+            last_name=s.last_name,
+            birth_date=born,
+            prior_year_income=mf.prior_income,
+        )
+    except ValueError:
+        raise ConfigMissingError("Nieprawidłowy MF_PESEL. Sprawdź dane autoryzujące.") from None
 
 
 def _finalize(repo: FilingRepository, filing: Filing, result: SubmitResult) -> Filing:
     """Zapisz wynik statusu MF w `filings` (i UPO na dysk przy przyjeciu)."""
     if result.pending:
-        return repo.update(filing.id, status_code=result.status_code)
-    if result.success:
-        upo_path = None
-        if result.upo_base64 and filing.reference_number:
-            path = DATA_DIR / "upo" / f"UPO_{filing.reference_number}.xml"
+        return repo.update(filing.id, status_code=result.status_code, error=result.error)
+
+    def save_receipt() -> tuple[str | None, str | None]:
+        if not result.upo_base64:
+            return None, "Brak UPO w odpowiedzi MF. Ponów sprawdzenie przez jpk status."
+        path = DATA_DIR / "upo" / filing.env / f"UPO_{filing.id}_{uuid4().hex}.xml"
+        try:
             MFGatewayClient.save_upo(result.upo_base64, path)
-            upo_path = str(path)
-        audit("jpk.accepted", filing.reference_number, "ok", {"form": filing.form})
-        return repo.update(
-            filing.id,
-            status="accepted",
-            status_code=result.status_code,
-            upo_path=upo_path,
-            error=None,
-        )
-    audit("jpk.rejected", filing.reference_number, "error", {"error": result.error})
-    return repo.update(
-        filing.id, status="rejected", status_code=result.status_code, error=result.error
+        except (OSError, ValueError):
+            return None, "Nie zapisano poprawnego XML UPO. Ponów sprawdzenie przez jpk status."
+        return str(path), None
+
+    saved, changed = repo.finish(
+        filing,
+        accepted=result.success,
+        code=result.status_code,
+        error=result.error,
+        save_receipt=save_receipt,
     )
+    if changed:
+        detail = {"form": filing.form, "env": filing.env, "error": saved.error}
+        if saved.status == "rejected":
+            audit("jpk.rejected", filing.reference_number, "error", detail)
+        else:
+            if filing.status != "accepted":
+                audit("jpk.accepted", filing.reference_number, "ok", detail)
+            if saved.error or filing.status == "accepted":
+                audit(
+                    "jpk.upo", filing.reference_number, "pending" if saved.error else "ok", detail
+                )
+    return saved
 
 
 def submit(
-    path: Path, *, confirm: str | None = None, wait_seconds: int = STATUS_WAIT_DEFAULT
+    path: Path,
+    *,
+    confirm: str | None = None,
+    wait_seconds: int = STATUS_WAIT_DEFAULT,
+    request_id: str | None = None,
 ) -> FilingView:
     """Wyslij plik JPK do bramki MF — nieodwracalne, wymaga potwierdzenia."""
-    check = validate_file(path)
+    xml = _read_file(path)
+    check = _validate_xml(path, xml)
     if not check.valid:
         raise InvalidInputError(
             f"{path.name} nie przechodzi walidacji XSD — bramka MF odrzuciłaby plik",
             details={"errors": check.errors},
         )
-    xml = path.read_bytes()
     digest = sha256_hex(xml)
-    facts = _facts(xml)
+    facts = read_facts(xml)
+    request_id = normalize_request_id(request_id, facts.form, facts.purpose)
     repo = FilingRepository()
     env = settings.mf.env
-    previous = [
+    history = [
         f for f in repo.list(form=facts.form, year=facts.year, month=facts.month) if f.env == env
     ]
-    active = next((f for f in previous if f.status in ACTIVE_FILINGS), None)
+    channel = submission_history(history, facts.purpose)
+    previous = submission_history(channel, facts.purpose, request_id)
+    matches = matched_duplicates(previous) if facts.purpose == 2 else {}
+    active = next((f for f in previous if requires_reconciliation(f) and f.id not in matches), None)
     if active:
         raise ConflictError(
             f"Deklaracja {active.id} za ten okres wymaga uzgodnienia ({active.status}).",
-            hint="Sprawdź `jdg jpk status` przed kolejną wysyłką.",
+            hint=(
+                "MF zgłosiło duplikat. Uzgodnij referencję pierwotnej deklaracji w MF."
+                if active.status_code in DUPLICATE_CODES
+                else "Sprawdź `jdg jpk status` przed kolejną wysyłką."
+            ),
             details={"filing_id": active.id, "reference": active.reference_number, "env": env},
         )
     if any(f.sha256 == digest and f.status == "accepted" for f in previous):
@@ -407,42 +615,116 @@ def submit(
             "Deklaracja za ten okres została już przyjęta przez MF",
             hint="Zbuduj korektę: `jdg jpk build ... --correction --reason ...`.",
         )
+    if facts.purpose == 0:
+        for prior in previous:
+            if prior.status == "accepted" and request_id and prior.request_id == request_id:
+                raise ConflictError(
+                    "Przyjęto już EWP dla tego identyfikatora żądania w tym roku.",
+                    details={"filing_id": prior.id, "reference": prior.reference_number},
+                )
+            if (
+                prior.status == "accepted"
+                and recorded_facts(prior).income_period == facts.income_period
+            ):
+                raise ConflictError(
+                    "Przyjęto już EWP na żądanie za ten sam zakres dat.",
+                    hint="Uzgodnij żądanie i referencję z operatorem.",
+                    details={"filing_id": prior.id, "reference": prior.reference_number},
+                )
     auth = _authorization()
 
-    note = _registry_note(facts)
+    summary: dict[str, object] = {
+        "formularz": facts.form,
+        "NIP": f"******{auth.nip[-4:]}",
+        "KodUrzedu": facts.office,
+        "okres": _period(facts.year, facts.month),
+        "cel": {0: "na żądanie", 1: "złożenie", 2: "korekta"}[facts.purpose],
+        "DocumentType": "JPKAH" if facts.purpose == 0 else "JPK",
+        "plik": str(path),
+    }
+    if request_id:
+        summary["request_id"] = request_id
+        other_requests = [
+            {"request_id": f.request_id, "filing_id": f.id, "status": f.status}
+            for f in history
+            if f.purpose == 0
+            and f.request_id
+            and f.request_id != request_id
+            and f.sha256 == digest
+            and (f.status == "accepted" or requires_reconciliation(f))
+        ]
+        if other_requests:
+            summary["ten_sam_plik_w_innych_sprawach"] = other_requests
+    if facts.scope == V7mScope.RECORDS:
+        summary.update(_records_summary(facts, previous))
+        note = _records_note(facts, env)
+    else:
+        summary.update(facts.totals)
+        if facts.purpose != 0:
+            summary["poprzednio"] = _compared(repo, facts, env)
+        if facts.scope:
+            summary["zakres"] = (
+                "deklaracja" if facts.scope == V7mScope.DECLARATION else "deklaracja i ewidencja"
+            )
+        note = _registry_note(facts, env)
+    if facts.income_period:
+        summary["zakres"] = " – ".join(day.isoformat() for day in facts.income_period)
+    if note:
+        summary["uwaga"] = note
+    if matches:
+        summary["duplikaty"] = [
+            {
+                "id": f.id,
+                "referencja": f.reference_number,
+                "przyjęte_id": matches[f.id].id,
+                "przyjęta_referencja": matches[f.id].reference_number,
+            }
+            for f in previous
+            if f.id in matches
+        ]
+    attempts = [(f.id, f.status, f.status_code, f.reference_number, f.sha256) for f in previous]
+    consent = json.dumps([digest, summary, attempts], sort_keys=True, ensure_ascii=False)
     require_confirmation(
         action="jpk.submit",
         target=path.name,
-        payload_digest=digest,
+        payload_digest=sha256_hex(consent.encode()),
         env=env,
-        summary={
-            "formularz": facts.form,
-            "okres": _period(facts.year, facts.month),
-            "cel": "korekta" if facts.purpose == 2 else "złożenie",
-            **facts.totals,
-            "poprzednio": _compared(repo, facts, env),
-            **({"uwaga": note} if note else {}),
-            "plik": str(path),
-        },
+        summary=summary,
         confirm=confirm,
     )
     client = MFGatewayClient()
     content = xml.decode("utf-8")
+    proof = _submission_copy(xml, digest, env)
     try:
         filing = repo.create(
             form=facts.form,
             year=facts.year,
             month=facts.month,
             purpose=facts.purpose,
-            file_path=str(path),
+            file_path=str(proof),
             sha256=digest,
             env=env,
+            expected_history=channel,
+            request_id=request_id,
         )
     except SubmissionConflictError as e:
         raise ConflictError(str(e), hint="Sprawdź `jdg jpk status`.") from e
 
     def save_reference(reference: str) -> None:
-        repo.update(filing.id, reference_number=reference)
+        try:
+            current = repo.update(filing.id, reference_number=reference)
+        except ConflictError as exc:
+            # InitUploadSigned zakończone, ale wysyłka pliku jeszcze się nie rozpoczęła.
+            repo.update(filing.id, status="error", error=str(exc))
+            audit(
+                "jpk.submit",
+                path.name,
+                "error",
+                {"env": env, "filing_id": filing.id, "reference": reference, "error": str(exc)},
+            )
+            raise
+        if current.status != "submitting" or current.reference_number != reference:
+            raise SubmissionConflictError("Zmieniono stan deklaracji przed wysyłką pliku.")
 
     def before_finish(reference: str) -> None:
         # Zapis musi być trwały zanim żądanie opuści proces.
@@ -460,6 +742,8 @@ def submit(
                 before_finish=before_finish,
             )
         )
+    except ConflictError:
+        raise
     except Exception as e:
         raise SubmissionUnknownError(
             "Przerwana wysyłka JPK. Ponowienie jest zablokowane.",
@@ -512,12 +796,29 @@ def status(
         filings = [f for f in repo.list(form=form, year=year, month=month) if f.env == client.env]
     out = []
     for f in filings:
-        if f.status in ("submitted", "uncertain") and f.reference_number:
+        missing_receipt = f.status == "accepted" and (
+            not f.upo_path or not Path(f.upo_path).is_file()
+        )
+        if (
+            f.reference_number
+            and not f.shared_reference
+            and f.status_code not in DUPLICATE_CODES
+            and (f.status in ("submitted", "uncertain") or missing_receipt)
+        ):
             result = asyncio.run(
                 client.wait_for_status(f.reference_number, timeout_sec=wait_seconds)
                 if wait_seconds
                 else client.check_status(f.reference_number)
             )
             f = _finalize(repo, f, result)
-        out.append(FilingView.of(f))
-    return out
+        out.append(f)
+    peers = out
+    if reference and out[0].status_code in DUPLICATE_CODES:
+        duplicate = out[0]
+        peers = [
+            row
+            for row in repo.list(form=duplicate.form, year=duplicate.year, month=duplicate.month)
+            if row.env == duplicate.env
+        ]
+    matches = matched_duplicates(peers)
+    return [FilingView.of(row, matches.get(row.id)) for row in out]

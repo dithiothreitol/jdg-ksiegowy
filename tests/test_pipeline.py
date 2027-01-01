@@ -12,6 +12,7 @@ from lxml import etree
 
 from jdg_ksiegowy.app import invoices as app
 from jdg_ksiegowy.app import jpk as jpk_app
+from jdg_ksiegowy.app.confirm import sha256_hex
 from jdg_ksiegowy.app.errors import InvalidInputError
 from jdg_ksiegowy.invoice.models import InvoiceKind
 from jdg_ksiegowy.ksef.qr import qr_png, verification_url
@@ -20,6 +21,7 @@ from jdg_ksiegowy.registry.repository import (
     FilingRepository,
     InvoiceRepository,
 )
+from jdg_ksiegowy.tax.jpk import generate_jpk_v7m
 from jdg_ksiegowy.tax.pit28 import generate_pit28_report
 from jdg_ksiegowy.tax.vat_period import VatLedger
 from tests.helpers import ExpenseRow, save_expense
@@ -217,15 +219,20 @@ def test_vat_surplus_carries_over_from_registry_and_declared_filing(tmp_path):
     # Przyjeta deklaracja za wrzesien ma pierwszenstwo przed wyliczeniem z rejestru
     filed = tmp_path / "wrzesien.xml"
     filed.write_text(
-        '<JPK xmlns="urn:x"><Deklaracja><PozycjeSzczegolowe><P_62>1000</P_62>'
-        "</PozycjeSzczegolowe></Deklaracja></JPK>",
+        generate_jpk_v7m([], 9, 2026, carry_forward=Decimal("1000")),
         encoding="utf-8",
     )
     repo = FilingRepository()
     f = repo.create(
-        form="JPK_V7M", year=2026, month=9, purpose=1, file_path=str(filed), sha256="x", env="prod"
+        form="JPK_V7M",
+        year=2026,
+        month=9,
+        purpose=1,
+        file_path=str(filed),
+        sha256=sha256_hex(filed.read_bytes()),
+        env="prod",
     )
     repo.update(f.id, status="accepted", submitted_at=datetime(2026, 10, 20))
-    assert VatLedger.load().carry_forward((2026, 10)) == Decimal("1000")
+    assert VatLedger.load(env="prod").carry_forward((2026, 10)) == Decimal("1000")
     assert ExpenseRepository().list(year=2026, month=9)
     assert Path(october.file_path).exists()

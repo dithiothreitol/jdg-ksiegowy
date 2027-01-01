@@ -205,6 +205,127 @@ KSEF_TOKEN=your-token-here                  # From ksef.mf.gov.pl portal
 4. Choose scope: *Wystawianie faktur* + *Odczyt faktur*
 5. Copy the generated token to `KSEF_TOKEN` in `.env`
 
+### Reviewing a JPK submission
+
+Use a separate `JDG_HOME` for each taxpayer. Changing `SELLER_NIP` in an existing
+directory leaves invoices and filing history in that directory. Check the last
+four digits of the NIP and the tax office code in each submission preview.
+
+`jdg jpk validate` checks the bundled XSD offline. The submission preview also
+compares the individual taxpayer's NIP with the active configuration. For EWP
+it checks the date range, row count and total revenue against the XML rows.
+Review any differences from registered invoices for the dates in `zakres`.
+Obtain a new confirmation after the preview changes.
+
+Preserve the original XML and resolve the filing scope before proceeding.
+When a historical XML conflicts
+with the current taxpayer or the stored period, verify the data directory
+and restore evidence from a trusted copy if necessary.
+
+### Building JPK_EWP(4) on request
+
+Use the dates and tax office from the request. This example only builds a file.
+
+```bash
+jdg jpk build-ewp --year 2026 --on-request --date-from 2026-10-01 --date-to 2026-10-31
+```
+
+In MCP, pass `on_request=true`, `date_from`, `date_to` and `year` to
+`jpk_build_ewp`. The app selects income dates inclusively within one year.
+The [EWP(4) guide, page 6](https://www.podatki.gov.pl/media/0qmfysqh/broszura_informacyjna_dot_jpk_ewp-4.pdf#page=6)
+specifies purpose 0 for this case. Check the preview for `na żądanie`, the
+requested dates, the office and `DocumentType=JPKAH`. Compare the rows and
+revenue with the request before approving the exact XML. Keep `--correction`
+for annual corrections.
+
+Use the optional `--request-id` on both calls to `jdg jpk submit` to distinguish
+different requests that cover the same dates. In MCP, set `request_id` on
+`jpk_submit`. Use a stable reference from the request and verify it in the
+preview. The app normalizes case and spacing. The identifier appears in local
+history, the audit log and status output. It is not sent to MF. Avoid personal
+data in the identifier.
+
+```bash
+jdg jpk submit "${JPK_PATH:?choose the EWP XML}" --request-id "${REQUEST_ID:?check the request}"
+# After approval of this exact preview
+jdg jpk submit "$JPK_PATH" --request-id "$REQUEST_ID" --confirm "${TOKEN:?use the approved token}"
+```
+
+An open or accepted request blocks another submission for its identifier in
+the same year and MF environment. A different known identifier requires its
+own approval. If the preview shows `ten_sam_plik_w_innych_sprawach`, verify the
+separate requests before approving. Never change an ID to retry an unresolved
+submission. When either identifier is missing, an open request blocks further
+requests for the year and an accepted request blocks the same dates. Annual
+filings have separate history.
+
+### Choosing the V7M correction scope
+
+Use `jdg jpk build --year 2026 --month 10 --correction --scope records`
+for a records-only correction. Use `--scope declaration` for the declaration
+alone or `--scope full` for both sections. The default is `full`. The MCP
+`jpk_build` tool accepts the same values through `scope`. See the
+[MF guide, page 4](https://www.podatki.gov.pl/media/wgbkrejs/broszura-jpk_vat-z-deklaracj%C4%85-od-1-lutego-2026-r.pdf#page=4).
+
+Before approving a records-only submission, compare the corrected rows with the
+accepted records, the control totals and the declaration in `deklaracja_bez_zmian`.
+The app requires local proof of both accepted sections. Changes in K field
+totals block this mode. Review the impact on the declaration before selecting
+another scope. Omit `--reason` for records-only corrections. Check the original
+XML if the V7M status returns a null scope.
+
+### Checking signed JPK receipts offline
+
+The MF gateway status, local receipt file and signature check are reported separately.
+To enable the last check, obtain the public signing certificate through an independently
+verified channel for the target MF environment. Use a single currently valid X.509
+certificate in PEM format. Keep the two environments separate. Never import trust from
+the receipt itself. The certificate configured in `MF_CERT_PATH` serves JPK encryption.
+
+```dotenv
+MF_UPO_CERT_TEST=/etc/jdg/test-receipt-signer.pem
+MF_UPO_CERT_PROD=/etc/jdg/prod-receipt-signer.pem
+```
+
+Configure only the environments for which you have independently verified the signer.
+For Docker, mount the corresponding public file read-only into `jdg-mcp` at the
+configured path. Restart the process after changing configuration. Inspect
+`jdg jpk status --reference "$REFERENCE"` or the `jpk_status` MCP response.
+
+| `upo_verification` | Interpretation |
+|---|---|
+| `missing` | No local receipt. Check the MF status and reference. |
+| `not_configured` | No trusted signing certificate configured for this environment. |
+| `certificate_error` | The certificate file cannot be used or is outside its validity interval today. |
+| `signature_unverified` | The XML signature could not be verified with the configured key and supported document layout. |
+| `signed_reference_unavailable` | The signature checked out, but a unique reference could not be compared. |
+| `signed_reference_mismatch` | The signed reference differs from the stored reference. Preserve the file and reconcile it with MF. |
+| `signed_reference_match` | The configured key verified the signed document and its reference matches the registry. |
+
+The check supports one enveloped XML signature directly under the root and a
+whole-document reference. It looks for a single signed `NumerReferencyjny` or
+`ReferenceNumber` element. It does not validate the full XAdES profile, certificate
+chain, historical revocation status, timestamp or submitted JPK digest. Retain the
+originals and historical signing certificates through rotations. No live MF receipt
+has been used for this interoperability test.
+
+### Reconciling JPK duplicates
+
+1. For MF code 407 or 411, inspect `jdg jpk status --year 2026 --month 10` with
+   the affected period. Omit the month for JPK_EWP. The application preserves
+   the duplicate response and stops polling that reference.
+2. Check `duplicate_of` in the CLI or MCP output. It gives the local ID of a
+   single accepted filing with code 200 and identical verified XML in the same
+   environment, form, period and submission purpose. Verify both references
+   against MF and check the receipt separately before approving a correction.
+3. If the ID is missing, check the original XML copies and the accepted filing
+   in this environment. Restore missing evidence from a verified backup.
+   Escalate unresolved or shared references to the operator. Preserve the
+   history and avoid retrying the submission or using `--confirmed-absent`.
+4. Review the new correction and the pairs in `duplikaty`. Obtain fresh approval
+   whenever the summary or the period's submission history changes. Discard
+   outstanding JPK confirmation tokens issued before this upgrade.
+
 ### AI model (optional — for Claude API fallback)
 
 ```env
@@ -526,17 +647,115 @@ crontab -e
 
 ## 13. Backup & Maintenance
 
-### Backup (run monthly or before updates)
+### Back up before updates and on a regular schedule
+
+Set `BACKUP_KEY` as described in `.env.example`. Keep a separate copy of the key in
+a password manager. Copy the encrypted archives off the host. A live SQLite
+database may have committed transactions in its WAL file. Use the snapshot
+command even when the main database file passes an integrity check.
 
 ```bash
 cd /root/jdg-ksiegowy
-
-# Database + all generated invoices/JPK files
-tar czf ~/backup/jdg_$(date +%Y%m%d).tar.gz data/
-
-# Or just the database
-cp data/jdg_ksiegowy.db ~/backup/jdg_$(date +%Y%m%d).db
+jdg backup
 ```
+
+The command checks a trial extraction, SQLite integrity, file hashes and document
+references before publishing the archive and applying retention. Keep the output
+directory outside the data tree. For scanned receipts or other files outside the
+standard data directories, set `BACKUP_DOCUMENTS_DIR` to a dedicated directory.
+Only files referenced by the database are included from that directory.
+Resolve missing files and checksum errors before retrying. Back up configuration,
+OAuth credentials and tokens separately.
+
+### Test a restore
+
+Use the same application version and key. Choose a new, private destination.
+The final `data` directory must not exist yet.
+
+```bash
+uv run python -m jdg_ksiegowy.backup /path/to/backup.tar.gz.fernet /srv/jdg-restore/data
+```
+
+The restore command checks the manifest and rewrites document paths in the restored
+database. External documents are placed under `data/attachments`. Verify counts,
+the latest transactions, submitted XML files and receipts offline. For recovery,
+stop writers, reconcile operations since the snapshot and set `JDG_HOME` to the
+parent of the restored directory. Check that `DB_URL` does not override the new
+database location. Restore settings separately before starting services.
+
+Archives without a version 1 manifest require manual recovery. Decrypt and extract
+them in an isolated directory, check SQLite integrity and document hashes, and
+remap stored paths before using the recovered database. Keep the old archive intact.
+
+### Upgrading from schema 0006
+
+Stop writers, create a verified backup and restore it to a new directory as described
+above. Perform the following checks on the restored copy using the updated software.
+Keep credentials for live services disabled. Set `JDG_HOME` to the restore root and
+remove any `DB_URL` override from the shell and the restored configuration.
+
+```bash
+export JDG_HOME=/srv/jdg-restore
+unset DB_URL
+DB="$JDG_HOME/data/jdg_ksiegowy.db"
+uv run python -m jdg_ksiegowy.registry.review "$DB"
+```
+
+The report opens the supplied SQLite file read-only. It lists duplicate payments in
+grosze and imported expenses whose original KSeF environment is unknown. The first
+database operation using the new registry runs pending migrations through 0008.
+Duplicate payments for one type, year and month stop 0007 before schema changes.
+Version 0008 adds a nullable local request ID and a unique index for active and
+accepted EWP requests. It leaves historical IDs unset. If upgrading from 0007,
+test the migration on a restored copy and verify that the report shows 0008
+before switching. A downgrade would lose assigned IDs and is blocked once
+they have been recorded.
+
+Check each group against the bank records. Use the command below **only when one
+existing row represents the complete confirmed payment and the remaining rows are
+duplicates**. Verify the amount, payment status, payment date and period. If the
+entries represent separate transfers, or none is correct, leave the group unresolved
+and reconcile the actual payments separately. The application cannot represent
+multiple payment dates for one monthly total.
+
+Set `KEEP_ID` to the confirmed row's `id` and `GROUP_TOKEN` to its `group_token` from
+the current report for this exact database. The command keeps that row unchanged,
+archives the original group in the `tax.reconcile_duplicates` audit entry and
+removes the other rows in that group from active payments in one transaction.
+Preserve the verified backup. Repeat the review after any change or restore.
+
+```bash
+uv run python -m jdg_ksiegowy.registry.review "$DB" --keep-payment \
+  "${KEEP_ID:?choose the confirmed row}" "${GROUP_TOKEN:?use the current group token}"
+uv run python -m jdg_ksiegowy.registry.review "$DB"
+```
+
+Once payments are reconciled, initialize the updated schema on the copy.
+
+```bash
+uv run jdg tax payments
+```
+
+For each historical purchase, verify the original KSeF environment against the
+source records. Supply the exact database ID and KSeF number from the report.
+The example assumes you confirmed a test purchase. Assignment is logged and
+only works while the environment is unknown.
+
+```bash
+uv run python -m jdg_ksiegowy.registry.review "$DB" --assign "EXPENSE_ID" "KSEF_NUMBER" test
+uv run python -m jdg_ksiegowy.registry.review "$DB" --check
+```
+
+The final read-only `--check` returns exit code 0 for schema 0007 or 0008 with no duplicate
+payment groups or unknown purchase origins, 1 for an outstanding migration or
+unresolved records and 2 for an error. This check covers those two classes of
+record conflicts only. It cannot confirm bank receipts or document contents.
+
+Use `test`, `demo` or `prod` for the confirmed origin. An unresolved purchase blocks
+calculations that load it. Compare counts, monthly totals and original documents
+before deploying. Keep test and production in separate home directories and databases.
+Manual entries, OCR purchases and sales still share a database when you switch settings.
+The bank import history starts at 0007. Review earlier exports before reimporting.
 
 ### Update
 

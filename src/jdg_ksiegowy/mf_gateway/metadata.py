@@ -177,19 +177,26 @@ def build_init_upload_xml(
     )
 
 
-def extract_jpk_form_code(xml_content: bytes) -> tuple[str, str, str]:
-    """Wyciagnij (form_code, system_code, schema_version) z naglowka JPK XML.
+def extract_jpk_metadata(xml_content: bytes) -> tuple[str, str, str, str]:
+    """Typ wysyłki i kod formularza odczytane z tego samego nagłówka co treść JPK."""
+    root = etree.fromstring(
+        xml_content, etree.XMLParser(remove_comments=True, remove_pis=True, resolve_entities=False)
+    )
+    code = root.find("{*}Naglowek/{*}KodFormularza")
+    if code is None:
+        raise ValueError("Nie znaleziono KodFormularza w XML JPK")
+    form = (code.text or "").strip()
+    system_code = code.get("kodSystemowy", "")
+    document_type = "JPK"
+    if form == "JPK_EWP" and system_code == "JPK_EWP (4)":
+        purpose = int(root.findtext("{*}Naglowek/{*}CelZlozenia") or "-1")
+        if purpose not in (0, 1, 2):
+            raise ValueError("Nieprawidłowy cel złożenia JPK_EWP.")
+        if purpose == 0:
+            document_type = "JPKAH"
+    return form, system_code, code.get("wersjaSchemy", ""), document_type
 
-    Szuka elementu KodFormularza w namespacie JPK i jego atrybutow.
-    """
-    root = etree.fromstring(xml_content)
-    # KodFormularza moze byc w namespacie — szukamy po local-name
-    for el in root.iter():
-        tag = etree.QName(el).localname
-        if tag == "KodFormularza":
-            return (
-                el.text or "",
-                el.get("kodSystemowy", ""),
-                el.get("wersjaSchemy", ""),
-            )
-    raise ValueError("Nie znaleziono KodFormularza w XML JPK")
+
+def extract_jpk_form_code(xml_content: bytes) -> tuple[str, str, str]:
+    """Kod formularza, kod systemowy i wersja schemy."""
+    return extract_jpk_metadata(xml_content)[:3]

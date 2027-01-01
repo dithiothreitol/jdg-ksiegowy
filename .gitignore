@@ -12,6 +12,8 @@ venv/
 
 # Runtime data: faktury, JPK, UPO, certyfikaty MF, lokalna baza
 data/
+/backups/
+*.tar.gz.fernet
 
 # IDE / Claude Code
 .vscode/

@@ -217,23 +217,30 @@ docker logs jdg-ksiegowy 2>&1 | grep -i "agent model"
 ```bash
 # Testy uruchamia CI (uv sync --locked, ruff, mypy, pytest z XSD offline, docker build).
 # Na serwerze wystarczy smoke obrazu:
-docker exec jdg-ksiegowy jdg --version
+docker compose exec -T jdg-mcp jdg --version
 ```
 
 ### 3.2 Preflight (doctor)
 
 ```bash
-docker exec jdg-ksiegowy jdg doctor
+docker compose exec -T jdg-mcp jdg doctor
 # Sprawdza: dane sprzedawcy, KSeF(test), bramka MF(test), SMTP, OCR, (CALENDAR=skip).
 ```
 
 ### 3.3 E2E CLI (deterministycznie, na danych przykładowych)
 
+Wykonuj te próby wyłącznie w oddzielnym wdrożeniu testowym z własnym katalogiem
+`./data` i testowymi danymi sprzedawcy. Komendy zapisują fakturę i deklarację.
+Sprawdź w `jdg config`, że oba środowiska to `test`. Polecenia księgowe powinny
+działać w usłudze `jdg-mcp`, która ma dostęp do rejestru.
+
 ```bash
-docker exec jdg-ksiegowy jdg tax calc --net 10500
-docker exec jdg-ksiegowy jdg invoice issue --buyer-nip 5260250274 --buyer-name "Test Sp. z o.o." \
-  --buyer-address "ul. Testowa 1, 00-001 Warszawa" --description "Test" --net 5000
-docker exec jdg-ksiegowy jdg jpk build --year 2026 --month 5     # walidacja XSD w wyniku
+docker compose exec -T jdg-mcp jdg config
+docker compose exec -T jdg-mcp jdg tax calc --net 10500 --year 2026 --month 5
+docker compose exec -T jdg-mcp jdg invoice issue --buyer-nip 5260250274 --buyer-name "Test Sp. z o.o." \
+  --buyer-address "ul. Testowa 1, 00-001 Warszawa" --description "Test" --net 5000 \
+  --issue-date 2026-05-25 --sale-date 2026-05-25 --no-lookup
+docker compose exec -T jdg-mcp jdg jpk build --year 2026 --month 5
 ```
 
 ### 3.4 Web UI przez tunel SSH (UI nie jest publiczne)
@@ -251,9 +258,13 @@ ssh -N -L 18789:127.0.0.1:18789 deploy@167.233.57.77
 ```bash
 # Przy KSEF_ENV=test / MF_ENV=test w .env. Wysylki sa dwufazowe: pierwsze wywolanie
 # zwraca podsumowanie i token (kod 4), drugie z --confirm <token> wysyla.
-docker exec jdg-ksiegowy jdg ksef send A1/05/2026
-docker exec jdg-ksiegowy jdg jpk submit /home/node/.openclaw/workspace/data/jpk/JPK_V7M_2026_05.xml
-docker exec jdg-ksiegowy jdg ksef inbox            # faktury zakupowe (rola nabywcy)
+# Ustaw INVOICE_NUMBER na numer z wyniku wystawienia.
+docker compose exec -T jdg-mcp jdg ksef send "${INVOICE_NUMBER:?podaj numer testowej faktury}"
+# Po nadaniu numeru KSeF zbuduj deklarację ponownie. Zweryfikuj wynik walidacji XSD.
+docker compose exec -T jdg-mcp jdg jpk build --year 2026 --month 5
+# Ustaw JPK_PATH na file_path z tego wyniku. Każda wersja ma swoją ścieżkę.
+docker compose exec -T jdg-mcp jdg jpk submit "${JPK_PATH:?podaj ścieżkę testowego XML}"
+docker compose exec -T jdg-mcp jdg ksef inbox --year 2026 --month 5
 # Pelne e2e z fikcyjnymi danymi (z repozytorium): uv run pytest -m sandbox
 ```
 
@@ -278,9 +289,14 @@ docker exec jdg-ksiegowy jdg ksef inbox            # faktury zakupowe (rola naby
 docker exec jdg-ksiegowy openclaw cron add "0 9 17 * *" "...ryczałt+ZUS..."
 # (komplet 5 wpisów jak w setup.sh / INSTALL.md §9)
 
-# 4.2 Backup bazy + plików (off-site, Fernet) — `jdg backup`
-#     Wymaga BACKUP_KEY w .env (NIE gubić — bez klucza backupy nieodzyskiwalne).
-#     Harmonogram: systemd timer / cron host, np. codziennie 22:00.
+# 4.2 Kopia bazy i dokumentów
+#     Zapewnij użytkownikowi node prawo zapisu do ./backups na hoście.
+#     Przy pustym BACKUP_DIR ten katalog jest montowany pod domyślną ścieżką.
+#     Zmiana BACKUP_DIR wymaga odpowiedniej zmiany montowania.
+#     Zapisz BACKUP_KEY w .env i osobno w menedżerze haseł.
+docker compose exec -T jdg-mcp jdg backup
+#     Zaplanuj regularne kopie i oddzielny transfer archiwów poza host.
+#     Sprawdź odtworzenie według INSTALL.md §13 i trwałość po wymianie kontenera.
 
 # 4.3 Monitoring
 docker compose logs -f --tail=100

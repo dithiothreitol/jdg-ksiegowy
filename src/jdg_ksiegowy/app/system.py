@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-import io
 import os
+import re
 import sqlite3
 import tarfile
 import tempfile
-from contextlib import closing
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import ClassVar
+from uuid import uuid4
 
 from cryptography.fernet import Fernet, InvalidToken
 from pydantic import BaseModel
@@ -24,11 +24,11 @@ from jdg_ksiegowy.app.errors import (
     InvalidInputError,
 )
 from jdg_ksiegowy.app.invoices import InvoiceView
+from jdg_ksiegowy.backup import FOLDERS, make_archive, verify_or_restore
 from jdg_ksiegowy.calendar.sync import CalendarConflict
 from jdg_ksiegowy.config import DATA_DIR, ENV_FILE, JDG_HOME, settings
 from jdg_ksiegowy.doctor import run_doctor
-from jdg_ksiegowy.registry.db import init_db
-from jdg_ksiegowy.status.dashboard import Dashboard
+from jdg_ksiegowy.status.dashboard import Dashboard, ReminderLevel
 
 # --- Status -----------------------------------------------------------------------
 
@@ -47,6 +47,7 @@ class ReminderView(BaseModel):
 class StatusView(BaseModel):
     today: date
     reminders: list[ReminderView]
+    review_required: list[ReminderView]
     unpaid_invoices: list[InvoiceView]
     overdue_invoices: list[InvoiceView]
     month_sales_net: Decimal
@@ -75,6 +76,11 @@ def status(today: date | None = None) -> StatusView:
                 days_until=r.days_until,
             )
             for r in snap.reminders
+        ],
+        review_required=[
+            ReminderView.model_validate(r, from_attributes=True)
+            for r in snap.prior_reminders
+            if r.level == ReminderLevel.REVIEW
         ],
         unpaid_invoices=[InvoiceView.of(i) for i in snap.unpaid_invoices],
         overdue_invoices=[InvoiceView.of(i) for i in snap.overdue_invoices],
@@ -175,7 +181,6 @@ def calendar_sync(*, dry_run: bool = False, today: date | None = None) -> Calend
 
 # --- Backup ------------------------------------------------------------------------
 
-BACKUP_DIRS = ("upo", "faktury", "jpk", "mf_cert", "zus", "expenses_xml")
 BACKUP_GLOB = "jdg_backup_*.tar.gz.fernet"
 
 
@@ -204,43 +209,39 @@ def _db_file() -> Path:
 
 
 def _archive() -> bytes:
-    """tar.gz: spojna kopia bazy (VACUUM INTO — bezpieczne przy WAL i pracy w tle) + dokumenty."""
-    init_db()
-    buf = io.BytesIO()
-    with tempfile.TemporaryDirectory() as tmp:
-        snapshot = Path(tmp) / "jdg_ksiegowy.db"
-        with closing(sqlite3.connect(_db_file())) as conn:
-            conn.execute("VACUUM INTO ?", (str(snapshot),))
-        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-            tar.add(snapshot, arcname="jdg_ksiegowy.db")
-            for name in BACKUP_DIRS:
-                if (DATA_DIR / name).exists():
-                    tar.add(DATA_DIR / name, arcname=name)
-    return buf.getvalue()
+    database = _db_file()
+    if not database.is_file():
+        raise ConflictError(f"Brak bazy do skopiowania: {database}")
+    return make_archive(database, DATA_DIR)
 
 
 def _verify(blob: bytes, fernet: Fernet) -> None:
-    """Odszyfruj, rozpakuj baze i sprawdz jej integralnosc."""
-    with tempfile.TemporaryDirectory() as tmp:
-        with tarfile.open(fileobj=io.BytesIO(fernet.decrypt(blob)), mode="r:gz") as tar:
-            tar.extract("jdg_ksiegowy.db", path=tmp, filter="data")
-        with closing(sqlite3.connect(Path(tmp) / "jdg_ksiegowy.db")) as conn:
-            result = conn.execute("PRAGMA integrity_check").fetchone()[0]
-    if result != "ok":
-        raise ExternalServiceError(f"Kopia bazy w backupie jest uszkodzona: {result}")
+    verify_or_restore(blob, fernet)
 
 
-def _purge(out_dir: Path, keep_days: int, keep_monthly: int) -> list[str]:
-    """Zostaw ostatnie `keep_days` kopii + najstarsza kopie z kazdego z `keep_monthly` mies."""
-    files = sorted(out_dir.glob(BACKUP_GLOB), reverse=True)
+def _purge(
+    out_dir: Path, keep_days: int, keep_monthly: int, *, published: Path | None = None
+) -> list[str]:
+    """Zostaw ostatnie kopie i pierwszą kopię z każdego zachowywanego miesiąca."""
+    pattern = r"jdg_backup_\d{8}_\d{6}(?:_\d{6}_[0-9a-f]{32})?\.tar\.gz\.fernet"
+    files = sorted(
+        (
+            p
+            for p in out_dir.glob(BACKUP_GLOB)
+            if re.fullmatch(pattern, p.name) and not p.is_symlink() and p.is_file()
+        ),
+        reverse=True,
+    )
     keep = set(files[:keep_days])
+    if published is not None:
+        keep.add(published)
     months: dict[str, Path] = {}
     for f in files:
         months[f.name.removeprefix("jdg_backup_")[:6]] = f  # nadpisuje -> najstarsza w miesiacu
     keep.update(sorted(months.values(), reverse=True)[:keep_monthly])
     removed = [f for f in files if f not in keep]
     for f in removed:
-        f.unlink()
+        f.unlink(missing_ok=True)
     return [f.name for f in removed]
 
 
@@ -260,15 +261,28 @@ def backup(
         fernet = Fernet(settings.backup_key.encode())
     except (ValueError, InvalidToken) as e:
         raise ConfigMissingError(f"Nieprawidłowy BACKUP_KEY: {e}") from e
-    archive = _archive()
-    blob = fernet.encrypt(archive)
-    out_dir = (output_dir or _backup_dir()).resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"jdg_backup_{datetime.now():%Y%m%d_%H%M%S}.tar.gz.fernet"
-    path.write_bytes(blob)
-    _verify(path.read_bytes(), fernet)
-    removed = _purge(out_dir, keep_days, keep_monthly)
-    audit("backup", path.name, "ok", {"bytes": len(blob)})
+    if keep_days < 1 or keep_monthly < 0:
+        raise InvalidInputError(
+            "Zachowaj przynajmniej jedną kopię. Limit miesięczny nie może być ujemny."
+        )
+    try:
+        out_dir = (output_dir or _backup_dir()).resolve()
+        if any(out_dir.is_relative_to(DATA_DIR.resolve() / name) for name in FOLDERS):
+            raise InvalidInputError("Wybierz katalog kopii poza archiwizowanymi dokumentami.")
+        archive = _archive()
+        blob = fernet.encrypt(archive)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        path = out_dir / f"jdg_backup_{datetime.now():%Y%m%d_%H%M%S_%f}_{uuid4().hex}.tar.gz.fernet"
+        with tempfile.TemporaryDirectory(dir=out_dir, prefix=".jdg-") as tmp:
+            staged = Path(tmp) / path.name
+            staged.write_bytes(blob)
+            _verify(staged.read_bytes(), fernet)
+            staged.replace(path)
+    except (OSError, sqlite3.Error, InvalidToken, tarfile.TarError, ValueError) as exc:
+        raise ExternalServiceError(f"Nie udało się utworzyć i sprawdzić kopii: {exc}") from exc
+    removed = _purge(out_dir, keep_days, keep_monthly, published=path)
+    # Kopia przed aktualizacją musi działać także wtedy, gdy migracja wymaga uzgodnień.
+    audit("backup", path.name, "ok", {"bytes": len(blob)}, migrate=False)
     return BackupView(
         path=str(path),
         size_bytes=len(blob),

@@ -7,15 +7,22 @@ Reszta kodu (JPK, PIT-28, dashboard, CLI) operuje na `Invoice` / `Expense` /
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
+from hashlib import sha256
+from pathlib import Path
 from typing import Literal
+from unicodedata import normalize
 
-from sqlalchemy import select, text
-from sqlalchemy.orm import Session
+from sqlalchemy import Select, or_, select, text
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, aliased
 
+from jdg_ksiegowy.app.errors import ConflictError, InvalidInputError
+from jdg_ksiegowy.config import settings
 from jdg_ksiegowy.expenses.models import Expense, ExpenseCategory
 from jdg_ksiegowy.invoice.models import (
     Buyer,
@@ -26,6 +33,7 @@ from jdg_ksiegowy.invoice.models import (
     LineItem,
 )
 from jdg_ksiegowy.registry.db import (
+    BankMatchRecord,
     BuyerRecord,
     ContractRecord,
     ExpenseRecord,
@@ -36,6 +44,7 @@ from jdg_ksiegowy.registry.db import (
     get_session,
     init_db,
 )
+from jdg_ksiegowy.registry.payments import BankRow, MatchResult, match_payments
 from jdg_ksiegowy.tax.income import income_date
 from jdg_ksiegowy.validators import check_ksef_number
 
@@ -365,29 +374,70 @@ class InvoiceRepository:
             s.commit()
 
     def set_ksef_number(
-        self, number: str, ksef_number: str, acquired_at: datetime | None, *, env: str | None = None
+        self,
+        expected: Invoice,
+        ksef_number: str,
+        acquired_at: datetime | None,
+        *,
+        env: str,
+        xml_sha256: str,
+        docx_path: str | None,
     ) -> None:
-        """Uzupelnij numer KSeF faktury wyslanej wczesniej (backfill)."""
+        """Opublikuj numer i ścieżkę nowego DOCX razem, tylko dla sprawdzonej wersji."""
         check_ksef_number(ksef_number)
         with self._session() as s:
             _lock_writes(s)
-            r = self._require(s, number)
-            if r.ksef_number or (env and r.ksef_env and env != r.ksef_env):
-                raise ValueError(f"Zmieniono numer lub środowisko KSeF faktury {number}")
-            r.ksef_env = env or r.ksef_env
+            r = self._require(s, expected.number)
+            if (
+                r.ksef_number
+                or (r.ksef_env and env != r.ksef_env)
+                or _invoice_to_domain(r) != expected
+            ):
+                raise ValueError(f"Zmieniono stan faktury {expected.number}. Ponów uzgodnienie.")
+            r.ksef_env = env
             r.ksef_attempt_id = None
             r.ksef_number = ksef_number
             r.ksef_acquired_at = acquired_at
+            r.xml_sha256 = xml_sha256
+            r.docx_path = docx_path
+            if r.paid_at is None:
+                r.status = InvoiceStatus.SENT_KSEF.value
             s.commit()
 
     def mark_paid(self, number: str, paid_at: datetime) -> None:
         with self._session() as s:
+            _lock_writes(s)
             r = self._require(s, number)
             if r.paid_at is not None:
                 raise ValueError(f"Faktura {number!r} jest już zapłacona ({r.paid_at:%Y-%m-%d})")
             r.paid_at = paid_at
             r.status = InvoiceStatus.PAID.value
             s.commit()
+
+    def reconcile(self, rows: Sequence[BankRow], *, auto_mark: bool) -> MatchResult:
+        """Trwały klucz przelewu i status faktury zapisują się w tej samej transakcji."""
+        with self._session() as s:
+            if auto_mark:
+                _lock_writes(s)
+            records = {r.id: r for r in s.scalars(select(InvoiceRecord))}
+            used = set(s.scalars(select(BankMatchRecord.transaction_key)))
+            invoices = [_invoice_to_domain(r) for r in records.values()]
+            result = match_payments(list(rows), invoices, used=used)
+            if auto_mark:
+                for row, inv in result.matched:
+                    record = records[inv.id]
+                    record.paid_at = datetime.combine(row.transaction_date, datetime.min.time())
+                    record.status = InvoiceStatus.PAID.value
+                    s.add(
+                        BankMatchRecord(
+                            transaction_key=row.key,
+                            invoice_id=inv.id,
+                            transaction_date=row.transaction_date,
+                            amount=row.amount,
+                        )
+                    )
+                s.commit()
+            return result
 
     @staticmethod
     def _require(s: Session, number: str) -> InvoiceRecord:
@@ -505,7 +555,12 @@ def _expense_to_domain(r: ExpenseRecord) -> Expense:
         file_path=r.file_path,
         notes=r.notes,
         ksef_number=r.ksef_number,
+        ksef_env=r.ksef_env,
     )
+
+
+class ExpenseConflictError(ConflictError):
+    """Próba zmiany istniejącego kosztu podczas dodawania dokumentu."""
 
 
 class ExpenseRepository:
@@ -513,46 +568,120 @@ class ExpenseRepository:
         init_db()
         self._session = session_factory
 
-    def save(self, expense: Expense) -> None:
+    def save(self, expense: Expense) -> bool:
+        """Dodaj koszt. Identyczne ponowienie pozostawia istniejący wpis bez zmian."""
         with self._session() as s:
-            r = s.get(ExpenseRecord, expense.id) or ExpenseRecord(id=expense.id)
-            r.seller_name = expense.seller_name
-            r.seller_nip = expense.seller_nip
-            r.seller_country = expense.seller_country
-            r.document_number = expense.document_number
-            r.issue_date = expense.issue_date
-            r.receive_date = expense.receive_date
-            r.description = expense.description
-            r.category = expense.category.value
-            r.total_net = expense.total_net
-            r.total_vat = expense.total_vat
-            r.total_gross = expense.total_gross
-            r.vat_rate = expense.vat_rate
-            r.vat_deduction_pct = expense.vat_deduction_pct
-            r.reverse_charge = expense.reverse_charge
-            r.file_path = expense.file_path
-            r.notes = expense.notes
-            r.ksef_number = expense.ksef_number
-            s.add(r)
-            s.commit()
+            old = s.get(ExpenseRecord, expense.id)
+            if old is not None:
+                if _expense_to_domain(old) == expense:
+                    return False
+                raise ExpenseConflictError(f"Koszt {expense.id} już istnieje z innymi danymi.")
+        self.create_many([expense])
+        return True
 
-    def list(self, *, year: int | None = None, month: int | None = None) -> list[Expense]:
-        """Koszty wg miesiaca WPLYWU (receive_date) — on decyduje o okresie odliczenia."""
+    def create_many(self, expenses: list[Expense]) -> None:
+        """Jedna transakcja dla całego importu. Kolizja klucza wycofuje wszystkie wpisy."""
         with self._session() as s:
-            q = select(ExpenseRecord)
+            _lock_writes(s)
+            # Ręczny koszt jest wspólny dla obu kontekstów. Nie może zdublować importu.
+            keys = {
+                (nip, number, source)
+                for nip, number, source in s.execute(
+                    select(
+                        ExpenseRecord.seller_nip,
+                        ExpenseRecord.document_number,
+                        ExpenseRecord.ksef_env,
+                    ).where(ExpenseRecord.seller_nip.in_({e.seller_nip for e in expenses}))
+                )
+            }
+            imported = {(nip, number) for nip, number, env in keys if env is not None}
+            for expense in expenses:
+                env = expense.ksef_env
+                if expense.ksef_number:
+                    if env not in ("prod", "demo", "test"):
+                        raise ExpenseConflictError("Wymagane środowisko źródłowe zakupu KSeF.")
+                elif env is not None:
+                    raise ExpenseConflictError("Brak numeru KSeF dla wskazanego środowiska.")
+                key = (expense.seller_nip, expense.document_number)
+                if (env is None and key in imported) or (
+                    env is not None and ((*key, None) in keys or (*key, env) in keys)
+                ):
+                    raise ExpenseConflictError(f"Kolizja z istniejącym kosztem {expense.id}.")
+                keys.add((*key, env))
+                if env is not None:
+                    imported.add(key)
+                r = ExpenseRecord(id=expense.id)
+                r.seller_name = expense.seller_name
+                r.seller_nip = expense.seller_nip
+                r.seller_country = expense.seller_country
+                r.document_number = expense.document_number
+                r.issue_date = expense.issue_date
+                r.receive_date = expense.receive_date
+                r.description = expense.description
+                r.category = expense.category.value
+                r.total_net = expense.total_net
+                r.total_vat = expense.total_vat
+                r.total_gross = expense.total_gross
+                r.vat_rate = expense.vat_rate
+                r.vat_deduction_pct = expense.vat_deduction_pct
+                r.reverse_charge = expense.reverse_charge
+                r.file_path = expense.file_path
+                r.notes = expense.notes
+                r.ksef_number = expense.ksef_number
+                r.ksef_env = env
+                s.add(r)
+            try:
+                s.commit()
+            except IntegrityError as exc:
+                raise ExpenseConflictError(
+                    "Konflikt przy zapisie kosztów. Sprawdź rejestr."
+                ) from exc
+
+    def list(
+        self, *, year: int | None = None, month: int | None = None, env: str | None = None
+    ) -> list[Expense]:
+        """Koszty wg miesiaca WPLYWU (receive_date) — on decyduje o okresie odliczenia."""
+        env = settings.ksef.env if env is None else env
+        if env not in ("test", "demo", "prod"):
+            raise ExpenseConflictError("Nieznane środowisko KSeF.")
+        with self._session() as s:
+            q = select(ExpenseRecord).where(
+                or_(
+                    ExpenseRecord.ksef_env.is_(None),
+                    ExpenseRecord.ksef_env == env,
+                    ExpenseRecord.ksef_env.not_in(("test", "demo", "prod")),
+                )
+            )
             if year is not None:
                 start, end = (
                     _month_range(year, month) if month else (date(year, 1, 1), date(year + 1, 1, 1))
                 )
                 q = q.where(ExpenseRecord.receive_date >= start, ExpenseRecord.receive_date < end)
             q = q.order_by(ExpenseRecord.receive_date.desc())
-            return [_expense_to_domain(r) for r in s.scalars(q)]
+            items = []
+            for record in s.scalars(q):
+                if record.ksef_number and record.ksef_env != env:
+                    raise ExpenseConflictError(
+                        f"Nieustalone środowisko zakupu KSeF {record.id}.",
+                        hint="Sprawdź źródło przez python -m jdg_ksiegowy.registry.review BAZA.",
+                    )
+                items.append(_expense_to_domain(record))
+            return items
 
     def known_keys(self) -> tuple[set[str], set[str]]:
         """(id, numery KSeF) juz zapisanych kosztow — do deduplikacji importu."""
         with self._session() as s:
-            rows = s.execute(select(ExpenseRecord.id, ExpenseRecord.ksef_number)).all()
-        return {r.id for r in rows}, {r.ksef_number for r in rows if r.ksef_number}
+            rows = s.execute(
+                select(
+                    ExpenseRecord.seller_nip,
+                    ExpenseRecord.document_number,
+                    ExpenseRecord.ksef_number,
+                )
+            ).all()
+        return (
+            {f"{r.seller_nip}-{r.document_number}" for r in rows},
+            {r.ksef_number for r in rows if r.ksef_number},
+        )
 
 
 # --- Kontrakty cykliczne -------------------------------------------------------
@@ -629,9 +758,11 @@ class Filing:
     created_at: datetime
     submitted_at: datetime | None
     updated_at: datetime | None
+    shared_reference: bool = False
+    request_id: str | None = None
 
 
-def _filing(r: FilingRecord) -> Filing:
+def _filing(r: FilingRecord, shared_reference: bool = False) -> Filing:
     return Filing(
         id=r.id,
         form=r.form,
@@ -649,10 +780,138 @@ def _filing(r: FilingRecord) -> Filing:
         created_at=r.created_at,
         submitted_at=r.submitted_at,
         updated_at=r.updated_at,
+        shared_reference=shared_reference,
+        request_id=r.request_id,
     )
 
 
+def filing_xml(filing: Filing) -> bytes:
+    """Odczytaj i sprawdź dokładnie te bajty, które zapisano przy wysyłce."""
+    try:
+        data = Path(filing.file_path).read_bytes()
+    except OSError as exc:
+        raise ConflictError(
+            f"Brak dostępu do pliku deklaracji {filing.id} ({filing.env}).",
+            hint="Odtwórz plik deklaracji z kopii zapasowej.",
+        ) from exc
+    if sha256(data).hexdigest() != filing.sha256:
+        raise ConflictError(
+            f"Plik deklaracji {filing.id} ({filing.env}) ma niezgodny skrót SHA-256.",
+            hint="Odtwórz oryginalny XML. Nie zmieniaj skrótu w rejestrze.",
+        )
+    return data
+
+
+def _filing_history(s: Session, query: Select[FilingRecord]) -> list[Filing]:
+    # Sprawdź również referencje z innych formularzy i okresów poza filtrem użytkownika.
+    other = aliased(FilingRecord)
+    shared = (
+        select(other.id)
+        .where(
+            other.env == FilingRecord.env,
+            other.reference_number == FilingRecord.reference_number,
+            other.id != FilingRecord.id,
+        )
+        .exists()
+    )
+    rows = s.execute(query.add_columns(shared).order_by(FilingRecord.id.desc()))
+    return [_filing(row, conflict) for row, conflict in rows]
+
+
+def _check_reference(s: Session, row: FilingRecord, reference: str) -> None:
+    if not reference or reference != reference.strip():
+        raise ConflictError("Nieprawidłowa referencja MF.")
+    if row.reference_number and reference != row.reference_number:
+        raise ConflictError("Próba zmiany zapisanej referencji MF.")
+    other = s.scalar(
+        select(FilingRecord.id).where(
+            FilingRecord.env == row.env,
+            FilingRecord.reference_number == reference,
+            FilingRecord.id != row.id,
+        )
+    )
+    if other is not None:
+        raise ConflictError(f"Referencja MF jest już przypisana do deklaracji {other}.")
+
+
 ACTIVE_FILINGS = ("submitting", "uncertain", "submitted")
+DUPLICATE_CODES = (407, 411)
+
+
+def requires_reconciliation(filing: Filing | FilingRecord) -> bool:
+    # Starsze wersje oznaczały odpowiedź o duplikacie jako zwykłe odrzucenie.
+    return filing.status in ACTIVE_FILINGS or (
+        filing.status == "rejected" and filing.status_code in DUPLICATE_CODES
+    )
+
+
+def matched_duplicates(history: Sequence[Filing]) -> dict[int, Filing]:
+    """Powiąż duplikat z jednym przyjętym XML bez zmiany historii MF."""
+    duplicates = [
+        f
+        for f in history
+        if f.status in ("submitted", "uncertain", "rejected") and f.status_code in DUPLICATE_CODES
+    ]
+    if not duplicates:
+        return {}
+
+    def unique_reference(f: Filing) -> bool:
+        ref = f.reference_number or ""
+        return bool(ref) and ref == ref.strip() and not f.shared_reference
+
+    matches = {}
+    for duplicate in duplicates:
+        candidates = [
+            f
+            for f in history
+            if f.status == "accepted"
+            and f.env == duplicate.env
+            and f.form == duplicate.form
+            and f.year == duplicate.year
+            and f.month == duplicate.month
+            and f.purpose == duplicate.purpose
+            and f.sha256 == duplicate.sha256
+        ]
+        if len(candidates) != 1 or not unique_reference(duplicate):
+            continue
+        original = candidates[0]
+        if original.status_code != 200 or not unique_reference(original):
+            continue
+        try:
+            if filing_xml(original) == filing_xml(duplicate):
+                matches[duplicate.id] = original
+        except ConflictError:
+            continue
+    return matches
+
+
+def normalize_request_id(value: str | None, form: str, purpose: int) -> str | None:
+    if value is None:
+        return None
+    if form != "JPK_EWP" or purpose != 0:
+        raise InvalidInputError("Identyfikator żądania dotyczy tylko JPK_EWP z celem 0.")
+    key = " ".join(normalize("NFKC", value).split()).upper()
+    if (
+        len(key) > 120
+        or not any(c.isalnum() for c in key)
+        or any(not c.isalnum() and c not in " .-_/:" for c in key)
+    ):
+        raise InvalidInputError("Nieprawidłowy identyfikator żądania EWP. Użyj do 120 znaków.")
+    return key
+
+
+def submission_history(
+    history: Sequence[Filing], purpose: int, request_id: str | None = None
+) -> list[Filing]:
+    """Rozdzielaj żądania tylko wtedy, gdy oba identyfikatory są znane."""
+    if purpose != 0:
+        return [f for f in history if f.purpose != 0]
+    return [
+        f
+        for f in history
+        if f.purpose == 0
+        and (request_id is None or f.request_id is None or f.request_id == request_id)
+    ]
 
 
 class FilingRepository:
@@ -670,7 +929,10 @@ class FilingRepository:
         file_path: str,
         sha256: str,
         env: str,
+        expected_history: list[Filing] | None = None,
+        request_id: str | None = None,
     ) -> Filing:
+        request_id = normalize_request_id(request_id, form, purpose)
         now = datetime.now()
         with self._session() as s:
             _lock_writes(s)
@@ -680,9 +942,22 @@ class FilingRepository:
                 FilingRecord.year == year,
                 FilingRecord.month == month,
             )
-            for prior in s.scalars(same_period):
-                if prior.status in ACTIVE_FILINGS or (
-                    prior.status == "accepted" and (purpose == 1 or prior.sha256 == sha256)
+            if purpose not in (1, 2) and not (form == "JPK_EWP" and purpose == 0):
+                raise SubmissionConflictError("Nieprawidłowy cel złożenia JPK.")
+            channel = submission_history(_filing_history(s, same_period), purpose)
+            # Podgląd obejmuje też ostrzeżenia o tym samym XML w innych sprawach.
+            if expected_history is not None and channel != expected_history:
+                raise SubmissionConflictError("Historia deklaracji zmieniła się. Ponów podgląd.")
+            history = submission_history(channel, purpose, request_id)
+            matches = matched_duplicates(history) if purpose == 2 else {}
+            for prior in history:
+                if (requires_reconciliation(prior) and prior.id not in matches) or (
+                    prior.status == "accepted"
+                    and (
+                        purpose == 1
+                        or prior.sha256 == sha256
+                        or (request_id is not None and prior.request_id == request_id)
+                    )
                 ):
                     raise SubmissionConflictError(
                         f"Sprawdź stan deklaracji {prior.id} przed wysyłką."
@@ -692,6 +967,7 @@ class FilingRepository:
                 year=year,
                 month=month,
                 purpose=purpose,
+                request_id=request_id,
                 file_path=file_path,
                 sha256=sha256,
                 env=env,
@@ -709,21 +985,63 @@ class FilingRepository:
             r = s.get(FilingRecord, filing_id)
             if r is None:
                 raise LookupError(f"Brak deklaracji id={filing_id}")
-            if r.status in ("accepted", "rejected", "error"):
+            if "request_id" in fields and fields["request_id"] != r.request_id:
+                raise ConflictError("Nie można zmienić identyfikatora żądania po rezerwacji.")
+            if r.status in ("accepted", "rejected", "error") or r.status_code in DUPLICATE_CODES:
                 return _filing(r)
+            reference = fields.get("reference_number", r.reference_number)
+            if isinstance(reference, str):
+                _check_reference(s, r, reference)
+            elif r.reference_number or reference is not None:
+                raise ConflictError("Nieprawidłowa zmiana referencji MF.")
             for name, value in fields.items():
                 setattr(r, name, value)
             r.updated_at = datetime.now()
             s.commit()
             return _filing(r)
 
+    def finish(
+        self,
+        filing: Filing,
+        *,
+        accepted: bool,
+        code: int | None,
+        error: str | None,
+        save_receipt: Callable[[], tuple[str | None, str | None]],
+    ) -> tuple[Filing, bool]:
+        """Zapisz decyzję raz. Późniejszy odczyt może tylko uzupełnić brakujące UPO."""
+        with self._session() as s:
+            _lock_writes(s)
+            r = s.get(FilingRecord, filing.id)
+            if r is None or r.env != filing.env or r.reference_number != filing.reference_number:
+                raise ConflictError("Zmieniono referencję lub środowisko deklaracji.")
+            if r.reference_number is not None:
+                _check_reference(s, r, r.reference_number)
+            if r.status == "accepted":
+                if not accepted or r.upo_path != filing.upo_path:
+                    return _filing(r), False
+            elif r.status not in ACTIVE_FILINGS or r.status_code in DUPLICATE_CODES:
+                return _filing(r), False
+            if accepted:
+                path, error = save_receipt()
+                if path:
+                    r.upo_path = path
+            r.status = "accepted" if accepted else "rejected"
+            r.status_code = code
+            r.error = error
+            r.updated_at = datetime.now()
+            s.commit()
+            return _filing(r), True
+
     def get_by_reference(self, reference: str, *, env: str | None = None) -> Filing | None:
         with self._session() as s:
             q = select(FilingRecord).where(FilingRecord.reference_number == reference)
             if env is not None:
                 q = q.where(FilingRecord.env == env)
-            r = s.scalar(q)
-            return _filing(r) if r else None
+            matches = list(s.scalars(q.limit(2)))
+            if len(matches) > 1:
+                raise ConflictError("Niejednoznaczna referencja MF. Uzgodnij historię wysyłek.")
+            return _filing(matches[0]) if matches else None
 
     def list(
         self, *, form: str | None = None, year: int | None = None, month: int | None = None
@@ -736,7 +1054,7 @@ class FilingRepository:
                 q = q.where(FilingRecord.year == year)
             if month is not None:
                 q = q.where(FilingRecord.month == month)
-            return [_filing(r) for r in s.scalars(q.order_by(FilingRecord.id.desc()))]
+            return _filing_history(s, q)
 
 
 # --- Zaplaty podatkow i skladek ---------------------------------------------------
@@ -761,19 +1079,25 @@ class TaxPaymentRepository:
 
     def record(self, payment: TaxPayment) -> None:
         """Zapisz zaplate za okres (nadpisuje wczesniejszy wpis tego samego typu i okresu)."""
+        values = {
+            "amount": payment.amount,
+            "due_date": payment.due_date,
+            "paid": payment.paid_at is not None,
+            "paid_at": payment.paid_at,
+        }
+        stmt = sqlite_insert(TaxPaymentRecord).values(
+            type=payment.type,
+            year=payment.year,
+            month=payment.month,
+            **values,
+        )
         with self._session() as s:
-            r = s.scalar(
-                select(TaxPaymentRecord).where(
-                    TaxPaymentRecord.type == payment.type,
-                    TaxPaymentRecord.year == payment.year,
-                    TaxPaymentRecord.month == payment.month,
+            s.execute(
+                stmt.on_conflict_do_update(
+                    index_elements=["type", "year", "month"],
+                    set_=values,
                 )
-            ) or TaxPaymentRecord(type=payment.type, year=payment.year, month=payment.month)
-            r.amount = payment.amount
-            r.due_date = payment.due_date
-            r.paid = payment.paid_at is not None
-            r.paid_at = payment.paid_at
-            s.add(r)
+            )
             s.commit()
 
     def list(self, *, year: int | None = None) -> list[TaxPayment]:

@@ -96,13 +96,13 @@ def doctor() -> app.DoctorView:
     return app.doctor()
 
 
-@command(cli, "backup", output=app.BackupView, prefix="")
+@command(cli, "backup", output=app.BackupView, prefix="", destructive=True)
 def backup(
     output_dir: Annotated[Path | None, typer.Option(help="Katalog docelowy.")] = None,
     keep_days: Annotated[int, typer.Option(min=1)] = 30,
     keep_monthly: Annotated[int, typer.Option(min=1)] = 12,
 ) -> app.BackupView:
-    """Szyfrowany backup bazy i dokumentów (weryfikowany po zapisie)."""
+    """Tworzy i sprawdza szyfrowaną kopię, potem usuwa stare kopie poza limitami retencji."""
     return app.backup(output_dir=output_dir, keep_days=keep_days, keep_monthly=keep_monthly)
 
 

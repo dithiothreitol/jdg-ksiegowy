@@ -70,11 +70,34 @@ def test_polish_nip_normalized_and_text_cleaned():
     assert clean_text("a\x00b" + "x" * 500) == ("a b" + "x" * 500)[:200]
 
 
+@pytest.mark.parametrize("field", ["seller_country", "seller_nip", "seller_name"])
+def test_missing_seller_details_block_approval(field):
+    expense = to_expense(_extraction(**{field: ""}), source="ollama")
+    assert check_extraction(expense, today=expense.issue_date)
+
+
+def test_unreasonable_ocr_rate_is_reported_without_decimal_overflow():
+    expense = to_expense(_extraction(total_net="1e16", vat_rate="1e16"), source="ollama")
+    assert "Nieprawidłowa stawka VAT" in check_extraction(expense)
+
+
 def test_unreadable_amount_or_date_raises():
     with pytest.raises(OCRError, match="total_net"):
         to_expense(_extraction(total_net="sto zl"), source="x")
     with pytest.raises(OCRError, match="data"):
         to_expense(_extraction(issue_date="15.04.2026"), source="x")
+
+
+@pytest.mark.parametrize("field,value", [("total_vat", ""), ("vat_rate", ""), ("total_net", "NaN")])
+def test_missing_or_invalid_amount_is_not_defaulted(field, value):
+    with pytest.raises(OCRError, match=field):
+        to_expense(_extraction(**{field: value}), source="x")
+
+
+def test_missing_gross_and_inconsistent_zero_vat_are_flagged():
+    assert check_extraction(to_expense(_extraction(total_gross=""), source="x"))
+    zero = _extraction(total_vat="0", total_gross="100.00", vat_rate="0")
+    assert not check_extraction(to_expense(zero, source="x"), today=date(2026, 5, 1))
 
 
 def test_check_extraction_flags_problems():
@@ -234,6 +257,22 @@ def test_fallback_raises_when_no_secondary(tmp_path):
 # --- przypadek uzycia: zapis tylko bez zastrzezen -------------------------------------
 
 
+def test_human_preview_shows_full_details_and_literal_text(isolated_db, monkeypatch, tmp_path):
+    from typer.testing import CliRunner
+
+    from jdg_ksiegowy.app import expenses as app
+    from jdg_ksiegowy.cli.main import cli
+
+    expense = to_expense(_extraction(seller_name="[red]Firma[/red]"), source="ollama")
+    monkeypatch.setattr(app, "build_default_ocr", lambda: _StubOCR(expense))
+    path = tmp_path / "input.pdf"
+    path.write_bytes(b"synthetic")
+    result = CliRunner().invoke(cli, ["--human", "expense", "scan", str(path)])
+    assert result.exit_code == 0, result.output
+    for field in ("[red]Firma[/red]", "DE812871812", "expense.vat_rate", "123.00", "preview_id"):
+        assert field in result.output
+
+
 def test_scan_refuses_to_save_when_checks_fail(isolated_db, monkeypatch, tmp_path):
     from jdg_ksiegowy.app import expenses as app
     from jdg_ksiegowy.app.errors import InvalidInputError
@@ -246,11 +285,13 @@ def test_scan_refuses_to_save_when_checks_fail(isolated_db, monkeypatch, tmp_pat
 
     preview = app.scan_expense(invoice)
     assert preview.problems and not preview.saved
-    with pytest.raises(InvalidInputError, match="poprawek"):
+    assert preview.preview_id is None
+    with pytest.raises(InvalidInputError, match="preview-id"):
         app.scan_expense(invoice, save=True)
     assert ExpenseRepository().list() == []
 
     good = to_expense(_extraction(), source="ollama")
     monkeypatch.setattr(app, "build_default_ocr", lambda: _StubOCR(good))
-    assert app.scan_expense(invoice, save=True).saved
+    preview = app.scan_expense(invoice)
+    assert app.scan_expense(invoice, save=True, preview_id=preview.preview_id).saved
     assert "już w rejestrze" in " ".join(app.scan_expense(invoice).problems)

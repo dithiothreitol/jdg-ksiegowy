@@ -28,7 +28,7 @@
     {
       "name": "backup",
       "title": "jdg backup",
-      "description": "Szyfrowany backup bazy i dokumentów (weryfikowany po zapisie).",
+      "description": "Tworzy i sprawdza szyfrowaną kopię, potem usuwa stare kopie poza limitami retencji.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -64,7 +64,7 @@
       },
       "annotations": {
         "readOnlyHint": false,
-        "destructiveHint": false
+        "destructiveHint": true
       }
     },
     {
@@ -516,9 +516,22 @@
           },
           "save": {
             "default": false,
-            "description": "Zapisz (domyślnie podgląd do akceptacji).",
+            "description": "Zapisz zatwierdzony podgląd.",
             "title": "Save",
             "type": "boolean"
+          },
+          "preview_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Identyfikator podglądu do zapisu.",
+            "title": "Preview Id"
           }
         },
         "required": [
@@ -1029,6 +1042,17 @@
       "title": "jdg jpk build",
       "description": "Zbuduj JPK_V7M za miesiąc z rejestru i zwaliduj XSD.",
       "inputSchema": {
+        "$defs": {
+          "V7mScope": {
+            "enum": [
+              "full",
+              "records",
+              "declaration"
+            ],
+            "title": "V7mScope",
+            "type": "string"
+          }
+        },
         "additionalProperties": false,
         "properties": {
           "year": {
@@ -1076,6 +1100,11 @@
             "default": null,
             "description": "Uzasadnienie korekty (P_ORDZU).",
             "title": "Reason"
+          },
+          "scope": {
+            "$ref": "#/$defs/V7mScope",
+            "default": "full",
+            "description": "Zakres korekty. full = obie części, records = ewidencja, declaration = deklaracja."
           }
         },
         "title": "jpk_build",
@@ -1089,7 +1118,7 @@
     {
       "name": "jpk_build_ewp",
       "title": "jdg jpk build-ewp",
-      "description": "Zbuduj roczną ewidencję przychodów JPK_EWP (składa się do 30.04).",
+      "description": "Zbuduj roczną ewidencję JPK_EWP lub ewidencję na żądanie.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1118,6 +1147,40 @@
             "default": false,
             "title": "Correction",
             "type": "boolean"
+          },
+          "on_request": {
+            "default": false,
+            "description": "JPK_EWP na żądanie (cel 0).",
+            "title": "On Request",
+            "type": "boolean"
+          },
+          "date_from": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Początek zakresu żądania.",
+            "title": "Date From"
+          },
+          "date_to": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Koniec zakresu żądania.",
+            "title": "Date To"
           }
         },
         "required": [
@@ -1134,7 +1197,7 @@
     {
       "name": "jpk_status",
       "title": "jdg jpk status",
-      "description": "Złożone deklaracje; niezakończone dopytuje w bramce MF.",
+      "description": "Sprawdź status deklaracji i pobierz brakujące UPO po referencji bez ponownej wysyłki.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1223,6 +1286,19 @@
             "description": "Ile sekund czekać na UPO.",
             "title": "Wait",
             "type": "integer"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Lokalny identyfikator żądania EWP. Nie trafia do MF.",
+            "title": "Request Id"
           }
         },
         "required": [
@@ -1264,13 +1340,13 @@
     {
       "name": "ksef_backfill",
       "title": "jdg ksef backfill",
-      "description": "Uzupełnij numery KSeF faktur wysłanych przed wersją 1.0.",
+      "description": "Uzgodnij brakujące numery KSeF po weryfikacji XML, także po przerwaniu wysyłki.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "apply": {
             "default": false,
-            "description": "Zapisz numery (domyślnie podgląd).",
+            "description": "Zapisz numery i odśwież powiązane DOCX (domyślnie podgląd).",
             "title": "Apply",
             "type": "boolean"
           }
@@ -1413,7 +1489,7 @@
           },
           "save": {
             "default": false,
-            "description": "Zapisz nowe faktury jako koszty.",
+            "description": "Zapisz nowe zakupy jako koszty (tylko buyer).",
             "title": "Save",
             "type": "boolean"
           }
@@ -1478,7 +1554,7 @@
           },
           "auto_mark": {
             "default": false,
-            "description": "Oznacz dopasowane jako zapłacone.",
+            "description": "Rozlicz tylko pełne, jednoznaczne wpłaty w PLN.",
             "title": "Auto Mark",
             "type": "boolean"
           }
@@ -1711,7 +1787,7 @@
     {
       "name": "tax_pay",
       "title": "jdg tax pay",
-      "description": "Zapisz zapłatę podatku lub składki (gasi przypomnienie, wchodzi do odliczeń).",
+      "description": "Zapisz łączną wpłatę za rodzaj i okres. Kolejny zapis zastępuje poprzednią sumę.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

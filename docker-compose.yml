@@ -16,6 +16,7 @@ services:
       - .env
     volumes:
       - ./data:/home/node/.openclaw/workspace/data
+      - ./backups:/home/node/Documents/jdg-ksiegowy-backups
     networks:
       - jdg
     healthcheck:

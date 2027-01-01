@@ -5,14 +5,16 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from email.errors import HeaderParseError
+from email.headerregistry import Address
 from pathlib import Path
 from typing import ClassVar, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
-from jdg_ksiegowy.app.audit import audit
+from jdg_ksiegowy.app.audit import audit, last_detail, last_id, start_attempt
 from jdg_ksiegowy.app.confirm import require_confirmation, sha256_hex
 from jdg_ksiegowy.app.errors import (
     ConfigMissingError,
@@ -20,13 +22,15 @@ from jdg_ksiegowy.app.errors import (
     ExternalServiceError,
     InvalidInputError,
     NotFoundError,
+    RecipientRefusalError,
+    SubmissionUnknownError,
 )
 from jdg_ksiegowy.config import DATA_DIR, settings
 from jdg_ksiegowy.invoice.generator_docx import generate_invoice_docx
 from jdg_ksiegowy.invoice.generator_xml import generate_invoice_xml
 from jdg_ksiegowy.invoice.mailer import send_invoice_email
 from jdg_ksiegowy.invoice.models import Buyer, Invoice, InvoiceKind, InvoiceStatus, LineItem
-from jdg_ksiegowy.invoice.pdf import PDFConversionError, docx_to_pdf
+from jdg_ksiegowy.invoice.pdf import PDFConversionError, render_pdf
 from jdg_ksiegowy.invoice.whitelist import WhiteListError, lookup
 from jdg_ksiegowy.ksef.qr import verification_url
 from jdg_ksiegowy.registry.payments import awaiting_payment
@@ -343,6 +347,8 @@ def list_invoices(
     by: PeriodBy = "sale_date",
     unpaid: bool = False,
 ) -> InvoiceList:
+    if month is not None and year is None:
+        raise InvalidInputError("Filtr miesiąca wymaga podania roku.")
     items = InvoiceRepository().list(year=year, month=month, by=by)
     if unpaid:
         items = [i for i in items if awaiting_payment(i)]
@@ -386,6 +392,7 @@ class MailResult(BaseModel):
     subject: str
     pdf_path: str
     status: Literal["sent"]
+    accepted: list[str]
 
 
 def mail_invoice(
@@ -416,41 +423,118 @@ def mail_invoice(
     if not inv.docx_path or not Path(inv.docx_path).exists():
         raise NotFoundError(f"Brak pliku DOCX faktury {number}")
 
-    # Token wiaze tresc faktury i WSZYSTKICH adresatow — zmiana kopii wymaga nowej zgody.
-    addressees = json.dumps({"to": recipient, "cc": sorted(cc or [])}).encode()
+    try:
+        for address in [recipient, *(cc or [])]:
+            if not Address(addr_spec=address).domain:
+                raise ValueError
+    except (ValueError, HeaderParseError, IndexError) as exc:
+        raise InvalidInputError("Podaj jeden adres e-mail na każde pole --to i --cc.") from exc
+    docx_path = Path(inv.docx_path)
+    docx = docx_path.read_bytes()
+    digest = sha256_hex(docx)
+    action = "invoice.mail.attempt"
+    previous = last_id(action, number)
+    prior = last_detail(action, number) or {}
+    if prior.get("status") == "partial" and prior.get("docx_sha256") == digest:
+        if set(prior["accepted"]).intersection([recipient, *(cc or [])]):
+            raise ConflictError(
+                "Serwer SMTP przyjął już wiadomość dla części adresatów.",
+                hint="Wskaż tylko odrzucone adresy i uzyskaj nową zgodę.",
+                details={"accepted": prior["accepted"], "refused": prior["refused"]},
+            )
+    sender = settings.smtp.from_addr or settings.smtp.username
+    summary = {
+        "faktura": number,
+        "od": sender,
+        "do": recipient,
+        "kopia": cc or [],
+        "brutto": str(inv.total_gross),
+        "termin": inv.payment_due.isoformat(),
+        "numer_ksef": inv.ksef_number,
+        "docx_sha256": digest,
+    }
+    if previous is not None:
+        summary["uwaga"] = (
+            f"Poprzednia próba SMTP: {prior.get('status', 'wynik nieznany')}. "
+            "Sprawdź poprzednią wysyłkę przed ponowieniem."
+        )
+    payload = json.dumps(
+        [
+            summary,
+            previous,
+            settings.smtp.host,
+            settings.smtp.port,
+            settings.smtp.use_ssl,
+            settings.smtp.username,
+            settings.seller.name,
+        ],
+        sort_keys=True,
+    ).encode()
     require_confirmation(
         action="invoice.mail",
         target=number,
-        payload_digest=sha256_hex(Path(inv.docx_path).read_bytes() + addressees),
+        payload_digest=sha256_hex(payload),
         env="smtp",
-        summary={
-            "faktura": number,
-            "do": recipient,
-            "kopia": cc or [],
-            "brutto": str(inv.total_gross),
-            "termin": inv.payment_due.isoformat(),
-            "numer_ksef": inv.ksef_number,
-        },
+        summary=summary,
         confirm=confirm,
     )
     try:
-        pdf = docx_to_pdf(Path(inv.docx_path))
-    except PDFConversionError as e:
-        raise ExternalServiceError(f"Konwersja do PDF nie powiodła się: {e}") from e
+        data = render_pdf(docx)
+        pdf = docx_path.with_name(f"{docx_path.stem}_{uuid4().hex}.pdf")
+        with pdf.open("xb") as stream:
+            stream.write(data)
+    except (PDFConversionError, OSError) as exc:
+        raise ExternalServiceError(f"Konwersja do PDF nie powiodła się: {exc}") from exc
+    evidence = {"docx_sha256": digest, "pdf_sha256": sha256_hex(data)}
+    if not start_attempt(
+        action, number, previous, detail={**evidence, "to": recipient, "cc": cc or []}
+    ):
+        raise ConflictError("Zgoda na wysyłkę została już wykorzystana.")
     result = send_invoice_email(
         to=recipient,
         pdf_path=pdf,
+        pdf_bytes=data,
         invoice_number=number,
         gross_amount=f"{inv.total_gross:.2f}",
         payment_due=inv.payment_due.isoformat(),
         cc=cc,
     )
+    status = "accepted" if result.success else "failed"
+    if result.uncertain:
+        status = "unknown"
+    elif result.refused:
+        status = "partial" if result.accepted else "refused"
+    details = {
+        "status": status,
+        "accepted": result.accepted,
+        "refused": result.refused,
+        **evidence,
+    }
+    audit(action, number, "ok" if result.success else "error", details)
+    audit("invoice.mail", number, "ok" if result.success else "error", details)
+    if result.uncertain:
+        raise SubmissionUnknownError(
+            "Brak potwierdzenia przyjęcia wiadomości przez SMTP.",
+            hint="Uzgodnij wynik na serwerze przed kolejną wysyłką.",
+            details=details,
+        )
+    if result.refused:
+        raise RecipientRefusalError(
+            "Serwer SMTP odrzucił część adresatów."
+            if result.accepted
+            else "Serwer SMTP odrzucił wszystkich adresatów.",
+            hint="Zweryfikuj odrzucone adresy. Ponowienie wymaga nowej zgody.",
+            details=details,
+        )
     if not result.success:
-        audit("invoice.mail", number, "error", {"to": recipient, "error": result.error})
         raise ExternalServiceError(f"Wysyłka e-mail nie powiodła się: {result.error}")
-    audit("invoice.mail", number, "ok", {"to": recipient, "cc": cc or []})
     return MailResult(
-        number=number, to=recipient, subject=result.subject, pdf_path=str(pdf), status="sent"
+        number=number,
+        to=recipient,
+        subject=result.subject,
+        pdf_path=str(pdf),
+        status="sent",
+        accepted=result.accepted,
     )
 
 

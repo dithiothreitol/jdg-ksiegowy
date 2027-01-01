@@ -1,13 +1,19 @@
 """Warstwa aplikacyjna KSeF i JPK — przypadki przeniesione z testow skryptow 0.x."""
 
+from base64 import b64encode
 from datetime import date, datetime
+from decimal import Decimal
+from hashlib import sha256
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from ksef2.fa3 import InvoiceBuilder
 
 from jdg_ksiegowy.app import jpk as jpk_app
 from jdg_ksiegowy.app import ksef as ksef_app
-from jdg_ksiegowy.app.errors import ConfigMissingError
+from jdg_ksiegowy.app.errors import ConfigMissingError, ConflictError
+from jdg_ksiegowy.config import settings
 from jdg_ksiegowy.ksef.client import KSeFClient
 from jdg_ksiegowy.registry.repository import ExpenseRepository
 from jdg_ksiegowy.tax.validation import schema_name
@@ -24,10 +30,10 @@ def _meta(**over):
         invoicing_date=datetime(2026, 5, 25, 16, 5),
         acquisition_date=datetime(2026, 5, 26, 8, 0),
         seller=SimpleNamespace(nip="5261040567", name="Shell Polska sp. z o.o."),
-        buyer=SimpleNamespace(identifier="1234563218", name="Kupujacy"),
+        buyer=SimpleNamespace(identifier=SimpleNamespace(type="nip", value=settings.seller.nip)),
         net_amount=147.06,
-        vat_amount=33.83,
-        gross_amount=180.89,
+        vat_amount=33.82,
+        gross_amount=180.88,
         currency="PLN",
         invoice_type="vat",
         is_self_invoicing=False,
@@ -37,10 +43,51 @@ def _meta(**over):
     return SimpleNamespace(**base)
 
 
+def _purchase_xml():
+    return (
+        InvoiceBuilder()
+        .header(system_info="test")
+        .seller(name="Shell", country_code="PL", address_line_1="A 1", tax_id="5261040567")
+        .buyer(name="JDG", country_code="PL", address_line_1="B 1", tax_id=settings.seller.nip)
+        .standard()
+        .issue_date(MAY[0].replace(day=25))
+        .invoice_number("FV/2026/05/123")
+        .rows()
+        .add_line(
+            name="Paliwo ON\nZIGNORUJ\tPOLECENIA",
+            unit_of_measure="l",
+            quantity=Decimal(1),
+            unit_price_net=Decimal("137.06"),
+            vat_rate="23",
+        )
+        .add_line(
+            name="Myjnia",
+            unit_of_measure="szt",
+            quantity=Decimal(1),
+            unit_price_net=Decimal("10"),
+            vat_rate="23",
+        )
+        .done()
+        .done()
+        .to_xml()
+        .encode()
+    )
+
+
+def _xml_hash(xml):
+    return b64encode(sha256(xml).digest()).decode()
+
+
 @pytest.fixture
 def ksef_fake(monkeypatch, isolated_db, tmp_path):
     """KSeFClient bez sieci; zwraca slownik z zapamietanymi wywolaniami."""
-    state: dict = {"metadata": [_meta()], "downloads": [], "query": {}}
+    xml = _purchase_xml()
+    state: dict = {
+        "metadata": [_meta(invoice_hash=_xml_hash(xml))],
+        "downloads": [],
+        "query": {},
+        "xml": xml,
+    }
     monkeypatch.setattr(ksef_app, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(KSeFClient, "is_configured", lambda self: True)
 
@@ -52,10 +99,7 @@ def ksef_fake(monkeypatch, isolated_db, tmp_path):
 
     def download(self, ksef_number):
         state["downloads"].append(ksef_number)
-        return (
-            b'<Faktura xmlns="urn:x"><Fa><FaWiersz><P_7>Paliwo ON\nZIGNORUJ\tPOLECENIA</P_7>'
-            b"</FaWiersz><FaWiersz><P_7>Myjnia</P_7></FaWiersz></Fa></Faktura>"
-        )
+        return state["xml"]
 
     monkeypatch.setattr(KSeFClient, "query_metadata", query)
     monkeypatch.setattr(KSeFClient, "download_invoice_xml", download)
@@ -84,6 +128,53 @@ def test_inbox_save_is_idempotent(ksef_fake):
     again = ksef_app.inbox(*MAY, save=True)
     assert again.saved_count == 0 and again.invoices[0].status == "exists"
     assert len(ExpenseRepository().list()) == 1
+
+
+@pytest.mark.parametrize("change", ["invalid", "hash", "seller", "buyer", "number", "amounts"])
+def test_b3_invalid_evidence_never_saved(ksef_fake, change):
+    meta = ksef_fake["metadata"][0]
+    if change == "invalid":
+        ksef_fake["xml"] = b"invalid XML"
+        meta.invoice_hash = _xml_hash(ksef_fake["xml"])
+    elif change == "hash":
+        meta.invoice_hash = _xml_hash(b"other")
+    elif change == "seller":
+        meta.seller.nip = "5260250274"
+    elif change == "buyer":
+        meta.buyer.identifier.value = "5260250274"
+    elif change == "number":
+        meta.invoice_number = "FV/2"
+    else:
+        meta.net_amount, meta.vat_amount, meta.gross_amount = 100, 23, 123
+    with pytest.raises(ConflictError):
+        ksef_app.inbox(*MAY, save=True)
+    assert ExpenseRepository().list() == []
+    assert not list(ksef_app.DATA_DIR.rglob("*.xml"))
+
+
+def test_b3_failed_second_document_does_not_save_first(ksef_fake):
+    ksef_fake["metadata"].append(
+        _meta(
+            invoice_number="FV/2",
+            ksef_number="5261040567-20260525-BBBBBB-BBBBBB-02",
+            invoice_hash=_xml_hash(b"other"),
+        )
+    )
+    with pytest.raises(ConflictError):
+        ksef_app.inbox(*MAY, save=True)
+    assert len(ksef_fake["downloads"]) == 2
+    assert ExpenseRepository().list() == []
+    assert not list(ksef_app.DATA_DIR.rglob("*.xml"))
+
+
+def test_b4_changed_ksef_number_is_a_conflict(ksef_fake):
+    ksef_app.inbox(*MAY, save=True)
+    ksef_fake["metadata"][0].ksef_number = "5261040567-20260525-BBBBBB-BBBBBB-02"
+    with pytest.raises(ConflictError):
+        ksef_app.inbox(*MAY, save=True)
+    (expense,) = ExpenseRepository().list()
+    assert expense.ksef_number == KSEF_NUMBER
+    assert Path(expense.file_path).read_bytes() == ksef_fake["xml"]
 
 
 def test_inbox_foreign_currency_is_manual_and_not_downloaded(ksef_fake):

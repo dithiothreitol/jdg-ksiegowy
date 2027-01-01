@@ -21,7 +21,7 @@
   <img src="https://img.shields.io/badge/ZUS-cumulative_health_tier-green" alt="ZUS" />
   <img src="https://img.shields.io/badge/OCR-Pixtral_+_Claude_Haiku-blue" alt="OCR" />
   <img src="https://img.shields.io/badge/MF_Gateway-REST_+_AES%2BRSA-blue" alt="MF Gateway" />
-  <img src="https://img.shields.io/badge/tests-394_passing-green" alt="Tests" />
+  <img src="https://github.com/dithiothreitol/jdg-ksiegowy/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI on main" />
   <img src="https://img.shields.io/badge/OpenClaw-agent-orange?logo=lobster" alt="OpenClaw" />
   <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="License" />
   <img src="https://img.shields.io/badge/status-beta-yellow" alt="Status" />
@@ -73,7 +73,7 @@ Honest state per feature &mdash; see [Status](#status) below for the full pictur
 - **KSeF QR code** &mdash; invoices sent to KSeF get the KSeF number and the verification QR (KOD I) on the DOCX/PDF
 - **Foreign invoices** &mdash; NP VAT code, EU buyers (KodUE + NrVatUE), non-EU (BrakID)
 - **Recurring contracts** &mdash; auto-fakturowanie miesięczne for subscription clients
-- **Email delivery** &mdash; PDF via LibreOffice-headless + SMTP, Polish body text
+- **Email delivery** &mdash; generates a fresh PDF from the approved DOCX and reports which recipients SMTP accepted or refused. Check uncertain outcomes before authorizing a new attempt.
 - **Game sales (Powiatówka)** &mdash; `jdg game sync` issues the invoices approved in the game (paid by card via Stripe), sends them to KSeF and reports number + KSeF number + QR back to the game; idempotent, two-phase ([docs/powiatowka.md](docs/powiatowka.md))
 
 **Expenses & OCR**
@@ -83,18 +83,18 @@ Honest state per feature &mdash; see [Status](#status) below for the full pictur
 
 **Payments**
 - **Payment tracking** &mdash; overdue detection, manual mark-as-paid
-- **Bank CSV import** &mdash; auto-match payments to invoices by NIP / title
+- **Bank CSV import** &mdash; preview full PLN matches by invoice number or a unique amount and date. The registry tracks reconciled transfers across imports.
 
 **Declarations & submissions**
 - **JPK_V7M generator** &mdash; schema v3, TNS `crd.gov.pl/wzor/2025/12/19/14090/` (CRWDE 2025-12-19, obowiązuje od 2026-02-01), K-field mapping per VAT rate
 - **JPK_EWP generator** &mdash; roczna ewidencja przychodów ryczałtowca, TNS `jpk.mf.gov.pl/wzor/2024/10/30/10301/`
 - **MF Gateway submission** &mdash; direct REST to e-dokumenty.mf.gov.pl with AES-256-CBC + RSA-OAEP, ZIP compression, status polling, UPO retrieval, autoryzacja danymi (no qualified signature required)
 - **ZUS contributions** &mdash; `jdg tax zus`: health contribution tier by cumulative YTD revenue (minus paid social), social contributions by mode; amounts for DRA in PUE/eZUS
-- **Tax payments ledger** &mdash; `jdg tax pay` closes reminders and feeds deductions; tax micro-account (mikrorachunek) shown in `jdg status`
+- **Tax payments ledger** &mdash; `jdg tax pay` sets one cumulative amount per type and month. The dashboard tracks the unpaid balance and JPK acceptance separately. See the [migration checklist](INSTALL.md#upgrading-from-schema-0006).
 - **PIT-28** &mdash; annual ryczalt report with monthly income aggregation
 
 **Utilities**
-- **`jdg status` dashboard** &mdash; upcoming deadlines shifted to business days (20th: ryczalt + ZUS, 25th: VAT + JPK), unpaid invoices, monthly summary
+- **`jdg status` dashboard** &mdash; upcoming deadlines shifted to business days (20th: ryczalt + ZUS, 25th: VAT + JPK), unpaid invoices, monthly summary and earlier periods to reconcile in `review_required`. Historical estimates use the available records and current settings.
 - **`jdg tax calc`** &mdash; ryczalt, VAT, ZUS with 2026 rates and progressive health-contribution thresholds
 - **`jdg backup`** &mdash; consistent (`VACUUM INTO`), Fernet-encrypted, verified backup with retention
 - **`doctor` preflight** &mdash; verifies seller data, KSeF, MF Gateway, SMTP, OCR config before submission
@@ -104,7 +104,7 @@ Honest state per feature &mdash; see [Status](#status) below for the full pictur
 ### Verified end-to-end
 
 - **KSeF TEST sandbox** &mdash; FA(3) invoice and its FA KOR correction accepted, KSeF numbers assigned, UPO retrieved (`uv run pytest -m sandbox`, verified 2026-11-13)
-- **MF Gateway TEST sandbox** &mdash; JPK submit with autoryzacja danymi, UPO retrieved
+- **MF Gateway TEST sandbox** &mdash; JPK submit with autoryzacja danymi, UPO retrieved. The optional [offline UPO signature and reference check](INSTALL.md#checking-signed-jpk-receipts-offline) has been tested with synthetic signatures only.
 - **Pytest suite** (unit + integration, offline XSD validation) &mdash; see the CI badge
 - **Plugin evals** &mdash; `claude plugin eval` suite: tool routing and safety cases (prompt injection, consent), see [Agents](#agents)
 
@@ -247,16 +247,18 @@ uv sync
 cp .env.example .env && nano .env
 
 jdg doctor                                    # what is missing in .env
-jdg tax calc --net 10500                      # VAT, ryczalt, ZUS, deadlines
+jdg tax calc --net 10500 --year 2026 --month 5  # example with known ZUS parameters
 
 jdg invoice issue --buyer-nip 5260250274 --buyer-name "Acme Sp. z o.o."   --buyer-address "ul. Prosta 1, 00-001 Warszawa" --description "Consulting" --net 10500
-jdg ksef send A1/11/2026                      # shows a summary, asks for confirmation
+jdg ksef send "${INVOICE_NUMBER:?set the number returned by invoice issue}"
 
 jdg ksef inbox --save                         # purchase invoices from KSeF -> expenses
 jdg expense scan faktura_hetzner.pdf          # OCR preview (Pixtral locally, Claude fallback)
+# After reviewing the result, set PREVIEW_ID to the returned preview_id (valid for 24 hours).
+jdg expense scan faktura_hetzner.pdf --save --preview-id "$PREVIEW_ID"
 
 jdg jpk build                                 # JPK_V7M for the previous month + XSD check
-jdg jpk submit data/jpk/JPK_V7M_2026_10.xml   # MF gateway, UPO saved; `jdg jpk status` resumes
+jdg jpk submit "${JPK_PATH:?set file_path from the reviewed build}"
 
 jdg status                                    # upcoming deadlines, unpaid invoices
 ```
@@ -394,7 +396,7 @@ Built for 2026 regulations:
 
 - **KSeF** &mdash; *Krajowy System e-Faktur*, mandatory per timeline above
 - **JPK_V7M** &mdash; monthly VAT declaration, schema v2 (supported); schema v3 update is on the roadmap
-- **JPK_EWP** &mdash; annual *ewidencja przychodow* for ryczalt, v4 schema (XSD pending final MF release)
+- **JPK_EWP** &mdash; annual and on-request revenue records for ryczalt, validated against the bundled v4 XSD
 - **Ryczalt** &mdash; flat-rate income tax (12% for most IT services)
 - **ZUS** &mdash; health contribution only for ryczalt, progressive by annual income bracket
 - **Dane autoryzujace** &mdash; personal + prior-year income data used to authenticate JPK submissions without a qualified signature

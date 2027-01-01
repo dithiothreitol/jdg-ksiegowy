@@ -4,8 +4,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/), wersje: [SemVe
 
 ## [Unreleased]
 
+## [1.1.0] — 2027-01-01
+
 ### Dodane
 
+- Korekty JPK_V7M z wyborem zakresu i JPK_EWP na żądanie z opcjonalnym identyfikatorem wezwania.
+- Weryfikacja podpisu UPO po skonfigurowaniu certyfikatu MF osobno dla każdego środowiska.
+- Raport uzgodnień wpłat i pochodzenia kosztów KSeF oraz sprawdzanie kompletności kopii dokumentów.
 - `jdg game pending | sync | summary`: faktury ze sprzedazy w grze Powiatowka (API operatora gry,
   `POWIATOWKA_URL` + `POWIATOWKA_TOKEN`). `sync` jest dwufazowy (token na cala partie), wystawia
   faktury i korekty w rejestrze, wysyla je do KSeF i zglasza w grze numer, numer KSeF i kod QR
@@ -16,6 +21,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/), wersje: [SemVe
   i numeru konta; `ksef/qr.py::qr_svg` dla wizualizacji robionych poza jdg.
 - Migracja `0004`: `invoices.payment_method` (dotychczasowe faktury: przelew) i unikalny
   `invoices.external_id` — ta sama sprzedaz z gry nie zostanie wystawiona dwa razy.
+
+### Zmienione
+
+- Zapis kosztu z OCR wymaga identyfikatora zaakceptowanego podglądu. Zgoda na wysyłkę faktury
+  obejmuje dokument i odbiorców. Częściowa odmowa SMTP jest widoczna w wyniku.
+- Migracje do wersji `0008` wymagają sprawdzenia powtarzających się wpłat przed `0007`.
+  Zobacz [procedurę aktualizacji](INSTALL.md#upgrading-from-schema-0006).
+
+### Naprawione
+
+- Wznowienie wysyłek i pobieranie UPO po przerwaniu operacji oraz rozdzielenie historii środowisk MF.
+- Zachowanie ostatniej deklaracji VAT po korekcie samej ewidencji, rozliczanie częściowych wpłat
+  i widoczność zaległości po zmianie miesiąca.
 
 ## [1.0.2] — 2026-11-13
 

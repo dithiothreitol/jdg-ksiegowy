@@ -59,6 +59,8 @@ def generate_jpk_ewp(
     year: int,
     ryczalt_rate: Decimal | None = None,
     correction: int = 0,
+    *,
+    request_period: tuple[date, date] | None = None,
 ) -> str:
     """Wygeneruj JPK_EWP(4) XML za rok podatkowy.
 
@@ -67,7 +69,16 @@ def generate_jpk_ewp(
         year: rok podatkowy
         ryczalt_rate: stawka ryczaltu (domyslnie z settings.seller.ryczalt_rate)
         correction: 0 = pierwotny, 1+ = korekta
+        request_period: zakres przekazania na żądanie (cel 0)
     """
+    start, end = request_period or (date(year, 1, 1), date(year, 12, 31))
+    if request_period:
+        if correction:
+            raise ValueError("JPK_EWP na żądanie nie jest korektą roczną.")
+        if start > end or start.year != year or end.year != year:
+            raise ValueError("Nieprawidłowy zakres dat żądania JPK_EWP.")
+        if any(not start <= income_date(inv) <= end for inv in invoices):
+            raise ValueError("Przychód poza zakresem żądania JPK_EWP.")
     seller = settings.seller
     rate = ryczalt_rate if ryczalt_rate is not None else seller.ryczalt_rate
     if rate not in RYCZALT_STAWKI:
@@ -90,10 +101,13 @@ def generate_jpk_ewp(
     kod.set("kodSystemowy", "JPK_EWP (4)")
     kod.set("wersjaSchemy", "1-0")
     etree.SubElement(naglowek, _ns("WariantFormularza")).text = "4"
-    etree.SubElement(naglowek, _ns("CelZlozenia")).text = str(correction + 1)
+    # Numer kolejnej kopii jest częścią nazwy pliku. Każda korekta ma cel 2.
+    etree.SubElement(naglowek, _ns("CelZlozenia")).text = (
+        "0" if request_period else ("2" if correction else "1")
+    )
     etree.SubElement(naglowek, _ns("DataWytworzeniaJPK")).text = now.isoformat()[:19]
-    etree.SubElement(naglowek, _ns("DataOd")).text = date(year, 1, 1).isoformat()
-    etree.SubElement(naglowek, _ns("DataDo")).text = date(year, 12, 31).isoformat()
+    etree.SubElement(naglowek, _ns("DataOd")).text = start.isoformat()
+    etree.SubElement(naglowek, _ns("DataDo")).text = end.isoformat()
     etree.SubElement(naglowek, _ns("KodUrzedu")).text = seller.tax_office_code
 
     # --- Podmiot1 (atrybut rola="Podatnik" wymagany przez XSD) ---

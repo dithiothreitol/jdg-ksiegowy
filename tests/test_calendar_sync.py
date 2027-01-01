@@ -211,7 +211,11 @@ def test_duplicate_events_are_reported_without_changes(isolated_db, ids, dry_run
 @pytest.mark.parametrize("with_event", [True, False])
 def test_duplicate_reminders_never_create_or_replace_events(monkeypatch, with_event):
     item = Reminder("X", TODAY, None, ReminderLevel.INFO, 0, key="x")
-    monkeypatch.setattr(Dashboard, "snapshot", lambda self: SimpleNamespace(reminders=[item, item]))
+    monkeypatch.setattr(
+        Dashboard,
+        "snapshot",
+        lambda self: SimpleNamespace(reminders=[item, item], prior_reminders=[]),
+    )
     fake = FakeGCal([_event("x", "old", "2026-01-01", "keep")] if with_event else [])
     result = sync_reminders(today=TODAY, client=fake)
     (conflict,) = result.conflicts
@@ -246,3 +250,57 @@ def test_calendar_conflicts_in_app_output(isolated_db, monkeypatch):
     data = system.calendar_sync(today=TODAY, dry_run=True).model_dump(mode="json")
     assert data["conflicts"] == [{"key": "x", "reminder_count": 0, "event_ids": ["1", "2"]}]
     assert data["deleted"] == []
+
+
+@pytest.mark.parametrize("later", [date(2026, 7, 1), date(2027, 1, 1)])
+def test_b16_vat_survives_rollover_until_payment_and_acceptance(
+    isolated_db, monkeypatch, tmp_path, later
+):
+    from pathlib import Path
+
+    from jdg_ksiegowy.app import jpk, system, tax
+    from jdg_ksiegowy.app.confirm import sha256_hex
+    from jdg_ksiegowy.registry.repository import FilingRepository
+    from tests.helpers import InvoiceRow, save_invoice
+
+    monkeypatch.setattr(jpk, "DATA_DIR", tmp_path / "data")
+    save_invoice(InvoiceRow("A1/05/2026", date(2026, 5, 25), Decimal(100)))
+    key = "vat_jpk-2026-05"
+    previous = next(
+        i for i in Dashboard(today=date(2026, 6, 30)).snapshot().reminders if i.key == key
+    )
+    assert previous.amount == 23 and previous.level == ReminderLevel.OVERDUE
+    fake = FakeGCal([_event(key, previous.label, previous.due_date.isoformat(), "old")])
+    review = next(i for i in system.status(later).review_required if i.key == key)
+    assert review.amount == 23 and review.level == "review"
+    assert key in sync_reminders(today=later, client=fake).unchanged
+    tax.record_payment("vat", 2026, 5, Decimal(23), date(2026, 6, 30))
+    assert key in sync_reminders(today=later, client=fake).unchanged
+    assert fake.deleted == []
+    built = jpk.build_v7m(2026, 5)
+    repo = FilingRepository()
+    filing = repo.create(
+        form="JPK_V7M",
+        year=2026,
+        month=5,
+        purpose=1,
+        env="test",
+        file_path=built.file_path,
+        sha256=sha256_hex(Path(built.file_path).read_bytes()),
+    )
+    repo.update(filing.id, status="accepted")
+    assert key in sync_reminders(today=later, client=fake, dry_run=True).deleted
+    assert fake.deleted == []
+    assert key in sync_reminders(today=later, client=fake).deleted
+    assert fake.deleted == ["old"]
+    Path(built.file_path).write_bytes(b"edited")
+    assert key in sync_reminders(today=later, client=fake).unchanged
+    assert fake.deleted == ["old"]
+
+
+def test_b16_unknown_history_preserves_old_event_and_reports_conflict(isolated_db):
+    key = "zus-2025-12"
+    fake = FakeGCal([_event(key, "ZUS", "2026-01-20", "old")])
+    result = sync_reminders(today=TODAY, client=fake)
+    assert not fake.deleted and not fake.updated
+    assert [c.key for c in result.conflicts] == [key]

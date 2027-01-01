@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -13,7 +13,7 @@ from jdg_ksiegowy.app.errors import NotFoundError
 from jdg_ksiegowy.app.invoices import store_new
 from jdg_ksiegowy.contracts.runner import build_invoice, invoice_number_for, issue_date_for
 from jdg_ksiegowy.invoice.models import Buyer, Contract
-from jdg_ksiegowy.registry.payments import match_payments, parse_bank_csv
+from jdg_ksiegowy.registry.payments import parse_bank_csv
 from jdg_ksiegowy.registry.repository import ContractRepository, InvoiceRepository
 
 
@@ -144,12 +144,11 @@ def import_bank_csv(path: Path, *, auto_mark: bool = False) -> PaymentImport:
     if not path.exists():
         raise NotFoundError(f"Plik nie istnieje: {path}")
     repo = InvoiceRepository()
-    match = match_payments(parse_bank_csv(path), repo.list())
+    match = repo.reconcile(parse_bank_csv(path), auto_mark=auto_mark)
     matched = []
     for row, inv in match.matched:
         if auto_mark:
-            repo.mark_paid(inv.number, datetime.combine(row.transaction_date, datetime.min.time()))
-            audit("invoice.mark_paid", inv.number, "ok", {"source": path.name})
+            audit("invoice.mark_paid", inv.number, "ok", {"source": path.name, "key": row.key})
         matched.append(
             PaymentMatch(
                 invoice=inv.number,

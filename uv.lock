@@ -718,7 +718,7 @@ wheels = [
 
 [[package]]
 name = "jdg-ksiegowy"
-version = "1.0.2"
+version = "1.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
@@ -739,6 +739,7 @@ dependencies = [
     { name = "python-docx" },
     { name = "rich" },
     { name = "segno" },
+    { name = "signxml" },
     { name = "sqlalchemy" },
     { name = "typer" },
     { name = "tzdata", marker = "sys_platform == 'win32'" },
@@ -776,6 +777,7 @@ requires-dist = [
     { name = "python-docx", specifier = ">=1.2.0" },
     { name = "rich", specifier = ">=15.0.0" },
     { name = "segno", specifier = ">=1.6.6" },
+    { name = "signxml", specifier = ">=5.3.0" },
     { name = "sqlalchemy", specifier = ">=2.1.8" },
     { name = "typer", specifier = ">=0.29.1" },
     { name = "tzdata", marker = "sys_platform == 'win32'", specifier = ">=2026.1" },

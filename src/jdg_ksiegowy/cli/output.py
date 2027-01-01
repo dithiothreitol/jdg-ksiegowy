@@ -40,6 +40,7 @@ class CommandSpec:
     output: type[BaseModel] | None
     confirmable: bool
     read_only: bool
+    destructive: bool = False
 
 
 @dataclass
@@ -141,7 +142,7 @@ def _table_of(rows: list[BaseModel], title: str) -> Table:
         sample = getattr(rows[0], col)
         table.add_column(col, justify="right" if isinstance(sample, Decimal) else "left")
     for row in rows:
-        table.add_row(*(_cell(getattr(row, col)) for col in columns))
+        table.add_row(*(Text(_cell(getattr(row, col))) for col in columns))
     return table
 
 
@@ -153,9 +154,14 @@ def render(result: BaseModel) -> None:
         if isinstance(value, list) and value and isinstance(value[0], BaseModel):
             lists.append((name, value))
         elif isinstance(value, BaseModel):
-            lists.append((name, [value]))
+            # Podgląd pojedynczego dokumentu wymaga także pól pomijanych w tabeli listy.
+            for field_name in type(value).model_fields:
+                scalars.add_row(
+                    Text(f"{name}.{field_name}", style="dim"),
+                    Text(_cell(getattr(value, field_name))),
+                )
         elif not (isinstance(value, list) and not value):
-            scalars.add_row(f"[dim]{name}[/]", _cell(value))
+            scalars.add_row(f"[dim]{name}[/]", Text(_cell(value)))
     if scalars.row_count:
         stdout.print(scalars)
     for name, rows in lists:
@@ -180,6 +186,7 @@ def command(
     prefix: str,
     confirmable: bool = False,
     read_only: bool = False,
+    destructive: bool = False,
 ) -> Callable[[Callable[..., BaseModel | None]], Callable[..., BaseModel | None]]:
     """Zarejestruj komende: obsluga bledow, koperta wyjscia, potwierdzanie, wpis do `schema`.
 
@@ -211,7 +218,12 @@ def command(
         group.command(name)(wrapper)
         path = f"{prefix} {name}".strip()
         STATE.registry[path] = CommandSpec(
-            path=path, fn=fn, output=output, confirmable=confirmable, read_only=read_only
+            path=path,
+            fn=fn,
+            output=output,
+            confirmable=confirmable,
+            read_only=read_only,
+            destructive=destructive or confirmable,
         )
         return fn
 

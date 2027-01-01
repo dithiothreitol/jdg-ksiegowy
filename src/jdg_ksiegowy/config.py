@@ -131,6 +131,8 @@ class MFGatewayConfig(BaseSettings):
     cert_path: str | None = None  # lokalny PEM (override automatycznego pobierania)
     cert_url: str | None = None  # override URL-a skad pobierac klucz publiczny MF
     cert_ttl_days: int = 30  # jak czesto sprawdzac rotacje klucza MF
+    upo_cert_test: str | None = None
+    upo_cert_prod: str | None = None
 
     @property
     def base_url(self) -> str:
@@ -236,6 +238,7 @@ class Settings(BaseSettings):
     libreoffice_bin: str = Field(default="", alias="LIBREOFFICE_BIN")
     backup_key: str = ""  # klucz Fernet szyfrowania backupow (BACKUP_KEY)
     backup_dir: str = ""  # katalog docelowy backupow (BACKUP_DIR); pusty -> OneDrive/~
+    backup_documents_dir: str = ""  # opcjonalny katalog dodatkowych dowodów z rejestru
     mcp_token: str = Field(default="", alias="JDG_MCP_TOKEN")  # Bearer dla `jdg mcp serve` HTTP
 
     db_url: str = f"sqlite:///{DATA_DIR / 'jdg_ksiegowy.db'}"

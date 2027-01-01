@@ -14,7 +14,11 @@ Kwoty zawsze z narzedzia — nigdy nie licz podatkow w pamieci.
 
 `jdg status` — terminy z kwotami, faktury po terminie i niezaplacone, podsumowanie miesiaca,
 `tax_microaccount` (mikrorachunek na ryczalt i VAT) oraz `notes` (np. brak parametrow ZUS).
-Przypomnienia oplaconych okresow (zapisanych przez `jdg tax pay`) maja poziom `paid`.
+Przypomnienia pokazują pozostałą kwotę. Wpłata VAT nie potwierdza przyjęcia JPK.
+Pokaż też `review_required` z wcześniejszymi okresami do uzgodnienia. Kwoty są szacowane
+z dostępnych wpisów i bieżących ustawień. Brak okresu na liście nie potwierdza rozliczenia.
+Przy braku parametrów ZUS pokaż ostrzeżenie z `notes` i rok, którego dotyczy.
+Nie podstawiaj zera ani składek z poprzedniego roku.
 Kwota VAT w przypomnieniu to szacunek; wiazaca jest `vat_to_pay` z `jdg jpk build`.
 
 Terminy (przesuwane na najblizszy dzien roboczy, gdy wypadaja w weekend lub swieto):
@@ -38,9 +42,10 @@ jdg tax pay ryczalt --amount 1250 --year 2026 --month 10 --paid-on 2026-11-18
 jdg tax payments --year 2026
 ```
 
-Rodzaje: `ryczalt | vat | zus_health | zus_social`. Zapis gasi przypomnienie, a zaplacone
-skladki wchodza do odliczen (od przychodu: spoleczne; 50% zaplaconej zdrowotnej). Zapisuj
-tylko zaplaty potwierdzone przez usera, z kwota faktycznie przelana.
+Obsługiwane rodzaje to `ryczalt`, `vat`, `zus_health` i `zus_social`. Dla każdego rodzaju
+i miesiąca zapisuj potwierdzoną łączną wpłatę w pełnych groszach. Kolejny zapis zastąpi
+poprzednią sumę i datę. Przy kilku przelewach uzgodnij sumę i datę z użytkownikiem.
+Składkę społeczną i zdrowotną rejestruj oddzielnie.
 
 ## Kalkulator
 

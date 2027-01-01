@@ -151,8 +151,24 @@ def _reconcile(client: GCalClient, today: date | None, *, dry_run: bool) -> Sync
         else:
             result.unchanged.append(d.key)
 
+    states = {r.key: r.level for r in [*snap.reminders, *snap.prior_reminders]}
     for key, group in by_key.items():
         if key not in counts and key not in blocked:
+            if (
+                key.startswith(("ryczalt-", "zus-", "vat_jpk-"))
+                and states.get(key) != ReminderLevel.PAID
+            ):
+                if states.get(key) == ReminderLevel.REVIEW:
+                    result.unchanged.append(key)
+                else:
+                    result.conflicts.append(
+                        CalendarConflict(
+                            key=key,
+                            reminder_count=0,
+                            event_ids=[group[0]["id"]],
+                        )
+                    )
+                continue
             if not dry_run and cal_id is not None:
                 client.delete_event(cal_id, group[0]["id"])
             result.deleted.append(key)

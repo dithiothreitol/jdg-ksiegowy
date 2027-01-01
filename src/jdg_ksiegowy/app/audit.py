@@ -24,8 +24,16 @@ def set_actor(actor: str) -> None:
     _actor.set(actor)
 
 
-def audit(action: str, target: str | None, outcome: Outcome, detail: dict[str, Any]) -> None:
-    init_db()
+def audit(
+    action: str,
+    target: str | None,
+    outcome: Outcome,
+    detail: dict[str, Any],
+    *,
+    migrate: bool = True,
+) -> None:
+    if migrate:
+        init_db()
     with get_session() as s:
         s.add(
             AuditRecord(
@@ -80,7 +88,9 @@ def last_detail(action: str, target: str) -> dict[str, Any] | None:
         return detail if isinstance(detail, dict) else {}
 
 
-def start_attempt(action: str, target: str, previous: int | None) -> bool:
+def start_attempt(
+    action: str, target: str, previous: int | None, *, detail: dict[str, Any] | None = None
+) -> bool:
     """Jedna próba dla zatwierdzonego stanu. Zakończ transakcję przed wywołaniem API."""
     init_db()
     with get_session() as s:
@@ -89,7 +99,11 @@ def start_attempt(action: str, target: str, previous: int | None) -> bool:
             return False
         s.add(
             AuditRecord(
-                actor=_actor.get(), action=action, target=target, outcome="pending", detail="{}"
+                actor=_actor.get(),
+                action=action,
+                target=target,
+                outcome="pending",
+                detail=json.dumps(detail or {}, ensure_ascii=False),
             )
         )
         s.commit()

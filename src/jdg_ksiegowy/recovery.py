@@ -16,7 +16,7 @@ from jdg_ksiegowy.app.confirm import confirmation_token, sha256_hex
 from jdg_ksiegowy.config import settings
 from jdg_ksiegowy.invoice.models import InvoiceStatus
 from jdg_ksiegowy.registry.db import AuditRecord, FilingRecord, InvoiceRecord, get_session, init_db
-from jdg_ksiegowy.registry.repository import _lock_writes
+from jdg_ksiegowy.registry.repository import DUPLICATE_CODES, _lock_writes
 
 
 def reconcile(service: str, target: str, confirmed_absent: str | None = None) -> dict[str, Any]:
@@ -49,8 +49,11 @@ def reconcile(service: str, target: str, confirmed_absent: str | None = None) ->
             filing = s.get(FilingRecord, int(target))
             if not filing or filing.env != env or filing.status not in ("submitting", "uncertain"):
                 raise ValueError(f"Brak niepewnej wysyłki nr {target} w MF {env}.")
+            if filing.status_code in DUPLICATE_CODES:
+                raise ValueError("MF zgłosiło duplikat. Uzgodnij pierwotną deklarację w MF.")
             state = {
                 "form": filing.form,
+                "request_id": filing.request_id,
                 "year": filing.year,
                 "month": filing.month,
                 "status": filing.status,

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from base64 import b64encode
 from datetime import date, datetime
 from decimal import Decimal
-from typing import ClassVar, Literal
+from hashlib import sha256
+from pathlib import Path
+from typing import TYPE_CHECKING, ClassVar, Literal
 
 import httpx
 from ksef2 import KSeFException
+from ksef2.fa3 import parse_invoice_xml
 from lxml import etree
 from pydantic import BaseModel
 
@@ -24,7 +28,7 @@ from jdg_ksiegowy.app.errors import (
 from jdg_ksiegowy.app.invoices import get_invoice, refresh_visualization
 from jdg_ksiegowy.config import DATA_DIR
 from jdg_ksiegowy.expenses.ksef_mapper import metadata_to_expense, needs_manual_review
-from jdg_ksiegowy.expenses.models import ExpenseCategory
+from jdg_ksiegowy.expenses.models import Expense, ExpenseCategory
 from jdg_ksiegowy.expenses.ocr import clean_text
 from jdg_ksiegowy.invoice.generator_xml import content_digest, read_verified_xml
 from jdg_ksiegowy.invoice.models import Invoice, InvoiceKind
@@ -35,6 +39,9 @@ from jdg_ksiegowy.registry.repository import (
     InvoiceRepository,
     SubmissionConflictError,
 )
+
+if TYPE_CHECKING:
+    from ksef2.models import InvoiceMetadata
 
 
 def configured_client() -> KSeFClient:
@@ -291,6 +298,8 @@ def inbox(
 
     Korekty, waluty obce i samofakturowanie nigdy nie sa zapisywane automatycznie.
     """
+    if save and role != "buyer":
+        raise InvalidInputError("Zapis kosztów jest dostępny wyłącznie dla zakupów (buyer).")
     client = configured_client()
     try:
         metadata = client.query_metadata(
@@ -304,29 +313,43 @@ def inbox(
         raise ExternalServiceError(f"Zapytanie do KSeF nie powiodło się: {e}") from e
 
     repo = ExpenseRepository()
-    known_ids, known_ksef = repo.known_keys()
-    xml_dir = DATA_DIR / "expenses_xml"
+    existing = {(e.seller_nip, e.document_number): e for e in repo.list(env=client.env)}
+    known_ksef = {e.ksef_number: key for key, e in existing.items() if e.ksef_number}
+    xml_dir = DATA_DIR / "expenses_xml" / client.env
     items: list[InboxItem] = []
-    saved = 0
+    pending: list[tuple[Expense, Path, bytes]] = []
     for meta in metadata:
-        expense = metadata_to_expense(meta, category=category, vat_deduction_pct=vat_deduction_pct)
+        expense = metadata_to_expense(
+            meta, env=client.env, category=category, vat_deduction_pct=vat_deduction_pct
+        )
+        key = (expense.seller_nip, expense.document_number)
         manual = needs_manual_review(meta)
         status: Literal["new", "exists", "manual", "saved"]
-        if expense.id in known_ids or meta.ksef_number in known_ksef:
+        if key in existing or meta.ksef_number in known_ksef:
+            old = existing.get(key)
+            if save and (
+                old is None
+                or old.ksef_number != meta.ksef_number
+                or known_ksef.get(meta.ksef_number) != key
+                or old.total_net != expense.total_net
+                or old.total_vat != expense.total_vat
+                or old.issue_date != expense.issue_date
+            ):
+                raise ConflictError(f"Sprzeczne dane istniejącego kosztu {expense.id}.")
             status = "exists"
         elif manual:
             status = "manual"
         elif save:
-            xml_dir.mkdir(parents=True, exist_ok=True)
-            path = xml_dir / f"{meta.ksef_number.replace('/', '_')}.xml"
-            xml = client.download_invoice_xml(meta.ksef_number)
-            path.write_bytes(xml)
+            path = xml_dir / f"{meta.ksef_number}.xml"
+            try:
+                xml = client.download_invoice_xml(meta.ksef_number)
+            except (KSeFException, httpx.HTTPError) as exc:
+                raise ExternalServiceError(f"Nie pobrano faktury {meta.ksef_number}.") from exc
+            expense.description = _check_purchase(xml, meta, client.nip)
             expense.file_path = str(path.resolve())
-            expense.description = _description_from_fa(xml)
-            repo.save(expense)
-            known_ids.add(expense.id)
-            known_ksef.add(meta.ksef_number)
-            saved += 1
+            pending.append((expense, path, xml))
+            existing[key] = expense
+            known_ksef[meta.ksef_number] = key
             status = "saved"
         else:
             status = "new"
@@ -350,7 +373,17 @@ def inbox(
                 file_path=expense.file_path,
             )
         )
-    if saved:
+    saved = len(pending)
+    if pending:
+        xml_dir.mkdir(parents=True, exist_ok=True)
+        for _, path, xml in pending:
+            try:
+                with path.open("xb") as out:
+                    out.write(xml)
+            except FileExistsError as exc:
+                if path.is_symlink() or path.read_bytes() != xml:
+                    raise ConflictError(f"Istnieje inny dowód {path.name}.") from exc
+        repo.create_many([expense for expense, _, _ in pending])
         audit("ksef.inbox.save", None, "ok", {"env": client.env, "saved": saved})
     return InboxResult(
         env=client.env,
@@ -362,13 +395,44 @@ def inbox(
     )
 
 
-def _description_from_fa(xml: bytes) -> str:
-    """Opis kosztu z nazw pozycji FA(3) (P_7) — oczyszczony tekst kontrahenta."""
+def _check_purchase(xml: bytes, meta: InvoiceMetadata, nip: str) -> str:
+    """Sprawdź dowód przed zapisem i zwróć oczyszczony opis z pozycji FA(3)."""
+    if b64encode(sha256(xml).digest()).decode() != meta.invoice_hash:
+        raise ConflictError(f"Niezgodny skrót XML faktury {meta.ksef_number}.")
     try:
-        names = [n.text or "" for n in etree.fromstring(xml).iter("{*}P_7")]
-    except etree.XMLSyntaxError:
-        return ""
-    return clean_text("; ".join(names[:3]))[:100]
+        invoice = parse_invoice_xml(xml, validate=True)
+    except (ValueError, KSeFException) as exc:
+        raise ConflictError(f"Niepoprawny XML FA(3) faktury {meta.ksef_number}.") from exc
+    body = invoice.body
+    buyer = meta.buyer.identifier
+    # Pola podsumowania są źródłem kwot także przy braku VAT w wierszach.
+    fa = etree.fromstring(xml).find("{*}Fa")
+    if fa is None:
+        raise ConflictError("Brak sekcji Fa.")
+    net = vat = Decimal(0)
+    for field in fa.iterchildren(tag=etree.Element):
+        name = etree.QName(field).localname
+        if name.startswith("P_13_"):
+            net += Decimal(field.text or "0")
+        elif name.startswith("P_14_") and not name.endswith("W"):
+            vat += Decimal(field.text or "0")
+    if (
+        not nip
+        or buyer.type != "nip"
+        or buyer.value != nip
+        or invoice.buyer.tax_id != nip
+        or not invoice.seller.tax_id
+        or invoice.seller.tax_id == nip
+        or invoice.seller.tax_id != meta.seller.nip
+        or body.invoice_number != meta.invoice_number
+        or body.issue_date != meta.issue_date
+        or body.currency != meta.currency
+        or net != Decimal(str(meta.net_amount))
+        or vat != Decimal(str(meta.vat_amount))
+        or body.total_gross != Decimal(str(meta.gross_amount))
+    ):
+        raise ConflictError(f"Dane faktury {meta.ksef_number} nie odpowiadają zakupowi z KSeF.")
+    return clean_text("; ".join(row.name or "" for row in body.rows[:3]))[:100]
 
 
 class BackfillItem(BaseModel):

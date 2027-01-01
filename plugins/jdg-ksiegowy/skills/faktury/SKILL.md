@@ -94,11 +94,24 @@ z numerem KSeF nie wysyla sie ponownie (`CONFLICT`). Wynik z `pending: true` zna
 fakture, ale nie nadal jeszcze numeru — nie wysylaj ponownie; numer uzupelni `jdg ksef backfill --apply`. Mail faktury bez numeru KSeF (wystawionej
 od 1.04.2026) jest blokowany — najpierw `jdg ksef send`.
 
+Po przerwaniu wysyłki lub wyniku `SUBMISSION_UNKNOWN` najpierw wywołaj
+`jdg ksef backfill` w środowisku pierwotnej próby. Brak dopasowania nie potwierdza
+odrzucenia. Po sprawdzeniu dopasowań użyj `--apply`. Sprawdź także `conflicts`.
+Przy zapisie numeru aplikacja tworzy nową wersję powiązanego DOCX z numerem i QR.
+Do wysyłki używaj aktualnej ścieżki z rejestru. Samo uzgodnienie numeru nie pobiera UPO.
+
+Przy wysyłce pokaż adresata i wszystkie kopie. Każda próba SMTP wymaga osobnej zgody.
+Przy `SMTP_RECIPIENTS_REFUSED` pokaż listy `accepted` i `refused`. Po sprawdzeniu adresów
+przygotuj nową wysyłkę wyłącznie do odrzuconych odbiorców. Przy `SUBMISSION_UNKNOWN`
+lub przerwaniu wysyłki najpierw sprawdź wynik na serwerze. Przyjęcie przez SMTP
+nie potwierdza doręczenia do skrzynki. Lista faktur z filtrem miesiąca wymaga również roku.
+
 ## Zaplaty
 
 - `jdg payment mark A1/11/2026 --paid-on 2026-11-20`
-- `jdg payment import wyciag.csv` — podglad dopasowan (numer faktury w tytule, potem kwota i termin);
-  `--auto-mark` oznacza dopasowane. Najpierw pokaz podglad.
+- `jdg payment import wyciag.csv` pokazuje dopasowania. Najpierw pokaż podgląd.
+  `--auto-mark` rozlicza pełne, jednoznaczne wpłaty w PLN. Numer w tytule musi się zgadzać.
+  Wpłaty częściowe, powtórzone i niejednoznaczne pozostaw do uzgodnienia.
 - `jdg invoice list [--year R --month M] [--unpaid]` — rejestr; `jdg invoice show A1/11/2026` —
   szczegoly z numerem KSeF i sciezkami plikow; `jdg status` pokazuje faktury po terminie.
 

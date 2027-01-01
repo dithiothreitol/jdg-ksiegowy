@@ -226,9 +226,12 @@ class PaymentList(BaseModel):
 def record_payment(
     kind: PaymentKind, year: int, month: int, amount: Decimal, paid_on: date | None = None
 ) -> PaymentView:
-    """Zapisz zaplate podatku/skladki — gasi przypomnienie i wchodzi do odliczen."""
-    if amount <= 0:
+    """Ustaw łączną wpłatę za okres. Zapłata VAT nie potwierdza złożenia JPK."""
+    if not amount.is_finite() or amount <= 0:
         raise InvalidInputError("Kwota zapłaty musi być dodatnia")
+    if amount >= Decimal("92233720368547758.08") or amount != amount.quantize(Decimal("0.01")):
+        raise InvalidInputError("Podaj kwotę w pełnych groszach w zakresie rejestru.")
+    amount = amount.quantize(Decimal("0.01"))
     due_key = "zus" if kind.startswith("zus") else ("vat_jpk" if kind == "vat" else "ryczalt")
     payment = TaxPayment(
         type=kind,

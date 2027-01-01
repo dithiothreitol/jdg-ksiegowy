@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
+
+import pypdfium2 as pdfium
 
 from jdg_ksiegowy.config import settings
 
@@ -37,43 +40,59 @@ def _find_soffice() -> str:
     )
 
 
-def docx_to_pdf(docx_path: Path, output_dir: Path | None = None) -> Path:
-    """Skonwertuj DOCX do PDF. Zwroc sciezke wygenerowanego pliku.
-
-    Args:
-        docx_path: plik DOCX do konwersji
-        output_dir: folder docelowy (domyslnie obok docx_path)
-    """
-    docx_path = docx_path.resolve()
-    if not docx_path.exists():
-        raise FileNotFoundError(f"DOCX nie istnieje: {docx_path}")
-
-    output_dir = (output_dir or docx_path.parent).resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
-
+def render_pdf(docx: bytes) -> bytes:
+    """Osobny katalog i profil dla każdej konwersji zatwierdzonych bajtów."""
     soffice = _find_soffice()
-    result = subprocess.run(
-        [
-            soffice,
-            "--headless",
-            "--convert-to",
-            "pdf",
-            "--outdir",
-            str(output_dir),
-            str(docx_path),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    if result.returncode != 0:
-        raise PDFConversionError(
-            f"soffice exit {result.returncode}: {result.stderr.strip() or result.stdout.strip()}"
-        )
+    try:
+        with tempfile.TemporaryDirectory(prefix="jdg-pdf-") as directory:
+            work = Path(directory)
+            source = work / "invoice.docx"
+            source.write_bytes(docx)
+            output = work / "out"
+            output.mkdir()
+            result = subprocess.run(
+                [
+                    soffice,
+                    f"-env:UserInstallation={(work / 'profile').as_uri()}",
+                    "--headless",
+                    "--convert-to",
+                    "pdf",
+                    "--outdir",
+                    str(output),
+                    str(source),
+                ],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=120,
+            )
+            if result.returncode != 0:
+                reason = result.stderr.strip() or result.stdout.strip()
+                raise PDFConversionError(f"soffice exit {result.returncode}: {reason}")
+            path = output / "invoice.pdf"
+            if not path.is_file() or path.is_symlink():
+                raise PDFConversionError("LibreOffice nie utworzył nowego pliku PDF.")
+            data = path.read_bytes()
+            if not data.startswith(b"%PDF-") or not data.rstrip().endswith(b"%%EOF"):
+                raise PDFConversionError("Niepełny lub niepoprawny plik PDF.")
+            with pdfium.PdfDocument(data) as document:
+                if not len(document):
+                    raise PDFConversionError("Wygenerowany PDF nie ma stron.")
+                for i in range(len(document)):
+                    document[i].close()
+            return data
+    except (OSError, subprocess.TimeoutExpired, pdfium.PdfiumError) as exc:
+        raise PDFConversionError(f"Błąd konwersji lub odczytu PDF: {exc}") from exc
 
-    pdf_path = output_dir / (docx_path.stem + ".pdf")
-    if not pdf_path.exists():
-        raise PDFConversionError(
-            f"soffice nie utworzył PDF-a w {output_dir} (oczekiwano {pdf_path.name})"
-        )
-    return pdf_path
+
+def docx_to_pdf(docx_path: Path, output_dir: Path | None = None) -> Path:
+    """Opublikuj plik wyłącznie po udanej konwersji i sprawdzeniu wszystkich stron."""
+    data = render_pdf(docx_path.read_bytes())
+    directory = (output_dir or docx_path.parent).resolve()
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / (docx_path.stem + ".pdf")
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        staged = Path(tmp) / target.name
+        staged.write_bytes(data)
+        staged.replace(target)
+    return target

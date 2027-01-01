@@ -28,7 +28,9 @@ jdg ksef inbox --year 2026 --month 11          # podglad: status new / exists / 
 jdg ksef inbox --year 2026 --month 11 --save   # zapis nowych (z XML jako dowodem)
 ```
 
-Najpierw podglad; opis kosztu pochodzi z pozycji faktury w XML. Pozycje `manual` (korekta,
+Najpierw pokaż podgląd. Zapis działa tylko dla roli `buyer`. Sprawdź `ksef_env`
+przy przeglądaniu kosztów. Przy nieznanym pochodzeniu starszego zakupu zgłoś konflikt.
+Opis kosztu pochodzi z pozycji faktury w XML. Pozycje `manual` (korekta,
 waluta obca, samofakturowanie, niespojne kwoty) nie zapisuja sie same — pokaz `manual_reason`
 i wprowadz recznie po decyzji usera.
 Paliwo / auto: **zapytaj o tryb auta** przed `--save` → `--vat-deduction-pct 50` (uzytek mieszany),
@@ -38,8 +40,14 @@ Paliwo / auto: **zapytaj o tryb auta** przed `--save` → `--vat-deduction-pct 5
 
 ```bash
 jdg expense scan faktura.pdf          # podglad do akceptacji
-jdg expense scan faktura.pdf --save   # zapis po akceptacji usera
+jdg expense scan faktura.pdf --save --preview-id "$PREVIEW_ID"
 ```
+
+Po akceptacji użytkownika podstaw do `PREVIEW_ID` wartość `preview_id` z tego podglądu.
+W MCP wywołaj `expense_scan` z tym samym `file`, `save: true` i otrzymanym `preview_id`.
+Zmiana pliku lub ścieżki oraz upływ 24 godzin wymagają nowego odczytu i akceptacji.
+Zapis używa zaakceptowanych pól bez ponownego OCR i zachowuje kopię dokumentu w
+`data/attachments/ocr/`. Lista kosztów z filtrem miesiąca wymaga również roku.
 
 Wynik zawiera `problems` — kontrole odczytu (suma kontrolna NIP, netto + VAT = brutto, VAT zgodny
 ze stawka, data nie z przyszlosci, numer dokumentu, duplikat w rejestrze). Gdy `problems` nie jest

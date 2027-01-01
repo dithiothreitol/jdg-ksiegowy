@@ -12,9 +12,15 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime
 from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 
+from jdg_ksiegowy.invoice.generator_docx import generate_invoice_docx
 from jdg_ksiegowy.invoice.generator_xml import read_verified_xml
+from jdg_ksiegowy.invoice.models import Invoice
 from jdg_ksiegowy.ksef.client import KSeFClient
+from jdg_ksiegowy.ksef.qr import verification_url
 from jdg_ksiegowy.registry.repository import InvoiceRepository
 from jdg_ksiegowy.validators import check_ksef_number
 
@@ -32,6 +38,32 @@ class BackfillResult:
     missing: list[str]  # faktury bez numeru KSeF, ktorych KSeF nie zna
     applied: bool
     conflicts: dict[str, str]
+
+
+def _apply_match(
+    repo: InvoiceRepository, inv: Invoice, match: BackfillMatch, xml: bytes, client: KSeFClient
+) -> None:
+    # Stary dokument pozostaje dostępny do momentu zatwierdzenia zapisu w bazie.
+    docx = None
+    if inv.docx_path:
+        original = Path(inv.docx_path)
+        docx = original.with_name(f"{original.stem}_ksef_{uuid4().hex}.docx")
+        numbered = inv.model_copy(update={"ksef_number": match.ksef_number})
+        url = verification_url(client.nip, inv.issue_date, xml, client.env)
+        with TemporaryDirectory(dir=original.parent) as temp:
+            staged = Path(temp) / "invoice.docx"
+            generate_invoice_docx(numbered, staged, qr_url=url)
+            staged.replace(docx)
+    if read_verified_xml(inv) != xml:
+        raise ValueError("Zmieniono XML podczas uzgadniania numeru KSeF.")
+    repo.set_ksef_number(
+        inv,
+        match.ksef_number,
+        match.acquired_at,
+        env=client.env,
+        xml_sha256=sha256(xml).hexdigest(),
+        docx_path=str(docx) if docx else None,
+    )
 
 
 def backfill_ksef_numbers(
@@ -52,6 +84,14 @@ def backfill_ksef_numbers(
     for candidate in metadata:
         by_number[candidate.invoice_number].append(candidate)
 
+    # Błędny format w dalszej części odpowiedzi nie może przerwać rozpoczętej partii.
+    for inv in pending:
+        if inv.ksef_env and inv.ksef_env != client.env:
+            continue
+        candidates = by_number.get(inv.number)
+        if candidates and len(candidates) == 1:
+            check_ksef_number(candidates[0].ksef_number)
+
     matched: list[BackfillMatch] = []
     missing: list[str] = []
     conflicts: dict[str, str] = {}
@@ -67,7 +107,9 @@ def backfill_ksef_numbers(
             conflicts[inv.number] = "Wiele faktur KSeF o tym numerze."
             continue
         meta = candidates[0]
-        check_ksef_number(meta.ksef_number)
+        if not meta.ksef_number:
+            conflicts[inv.number] = "Brak numeru KSeF w metadanych."
+            continue
         try:
             xml = read_verified_xml(inv)
         except (ValueError, OSError) as exc:
@@ -79,9 +121,12 @@ def backfill_ksef_numbers(
         if meta.invoice_hash != b64encode(sha256(xml).digest()).decode("ascii"):
             conflicts[inv.number] = "Skrót XML nie zgadza się z KSeF."
             continue
-        matched.append(BackfillMatch(inv.number, meta.ksef_number, meta.acquisition_date))
-
-    if apply:
-        for m in matched:
-            repo.set_ksef_number(m.invoice_number, m.ksef_number, m.acquired_at, env=client.env)
+        match = BackfillMatch(inv.number, meta.ksef_number, meta.acquisition_date)
+        if apply:
+            try:
+                _apply_match(repo, inv, match, xml, client)
+            except (OSError, ValueError) as exc:
+                conflicts[inv.number] = str(exc)
+                continue
+        matched.append(match)
     return BackfillResult(matched=matched, missing=missing, applied=apply, conflicts=conflicts)

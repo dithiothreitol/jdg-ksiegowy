@@ -115,18 +115,46 @@ class MissingTaxParamsError(LookupError):
 
 def params_for(year: int) -> YearParams:
     try:
-        return PARAMS[year]
+        params = PARAMS[year]
     except KeyError:
         known = ", ".join(map(str, sorted(PARAMS)))
         raise MissingTaxParamsError(
             f"Brak parametrów ZUS na {year} (znane lata: {known}). Dopisz je w "
             "jdg_ksiegowy/tax/zus.py po publikacji przez GUS/ZUS."
         ) from None
+    if params.year != year:
+        raise MissingTaxParamsError(f"Niezgodny rok parametrów ZUS na {year}.")
+    return params
+
+
+def _health_ready(tiers: tuple[ZUSHealthTier, ...]) -> bool:
+    # Obecny model ma trzy rosnące progi, ostatni obejmuje pozostałe przychody.
+    return (
+        len(tiers) == 3
+        and 0 < tiers[0].max_annual_revenue < tiers[1].max_annual_revenue < _UNLIMITED
+        and tiers[2].max_annual_revenue == _UNLIMITED
+    )
+
+
+def missing_components(year: int) -> list[str]:
+    try:
+        params = params_for(year)
+    except MissingTaxParamsError:
+        return ["składka zdrowotna", "składki społeczne"]
+    missing = []
+    if not _health_ready(params.health_tiers):
+        missing.append("składka zdrowotna")
+    if any(mode not in params.social or params.social[mode].mode != mode for mode in ZUSSocialMode):
+        missing.append("składki społeczne")
+    return missing
 
 
 def get_zus_tier(annual_revenue: Decimal, *, year: int) -> ZUSHealthTier:
     """Prog skladki zdrowotnej dla przychodu (narastajaco) w danym roku."""
-    tiers = params_for(year).health_tiers
+    params = params_for(year)
+    tiers = params.health_tiers
+    if not _health_ready(tiers):
+        raise MissingTaxParamsError(f"Brak kompletnych parametrów składki zdrowotnej na {year}.")
     return next((t for t in tiers if annual_revenue <= t.max_annual_revenue), tiers[-1])
 
 
@@ -137,7 +165,10 @@ def get_monthly_zus(annual_revenue: Decimal, *, year: int) -> Decimal:
 def get_social_contribution(
     mode: ZUSSocialMode, voluntary_sickness: bool = False, *, year: int
 ) -> Decimal:
-    tier = params_for(year).social[mode]
+    params = params_for(year)
+    tier = params.social.get(mode)
+    if tier is None or tier.mode != mode:
+        raise MissingTaxParamsError(f"Brak parametrów składek społecznych na {year} ({mode}).")
     return tier.monthly_contribution + (tier.sickness_optional if voluntary_sickness else 0)
 
 

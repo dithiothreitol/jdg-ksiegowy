@@ -1,7 +1,9 @@
 """Testy konwersji DOCX -> PDF (mock subprocess)."""
 
+from pathlib import Path
 from unittest.mock import patch
 
+import pypdfium2 as pdfium
 import pytest
 
 
@@ -39,13 +41,47 @@ def test_uses_libreoffice_bin_override(pdf_module, tmp_path, monkeypatch):
         run_mock.return_value.returncode = 0
         run_mock.return_value.stdout = ""
         run_mock.return_value.stderr = ""
-        # Symuluj utworzenie PDF
-        (tmp_path / "f.pdf").write_bytes(b"%PDF")
+
+        def produce(args, **kw):
+            output = Path(args[args.index("--outdir") + 1])
+            assert output != tmp_path and not list(output.iterdir())
+            source = Path(args[-1])
+            assert source != docx and source.read_bytes() == b"PK"
+            doc = pdfium.PdfDocument.new()
+            doc.new_page(200, 200)
+            doc.save(str(output / source.with_suffix(".pdf").name))
+            doc.close()
+            return run_mock.return_value
+
+        run_mock.side_effect = produce
 
         result = pdf_module.docx_to_pdf(docx)
 
     assert result == (tmp_path / "f.pdf").resolve()
+    assert result.read_bytes().startswith(b"%PDF-")
     assert run_mock.call_args.args[0][0] == str(fake_bin)
+
+
+@pytest.mark.parametrize("invalid", [b"", b"%PDF-1.4 truncated", b"%PDF-1.4 junk %%EOF"])
+def test_rejects_bad_pdf_without_replacing_existing_file(
+    pdf_module, tmp_path, monkeypatch, invalid
+):
+    docx = tmp_path / "doc.docx"
+    docx.write_bytes(b"PK")
+    old = docx.with_suffix(".pdf")
+    old.write_bytes(b"previous")
+    monkeypatch.setattr(pdf_module, "_find_soffice", lambda: "mock")
+    with patch.object(pdf_module.subprocess, "run") as run_mock:
+
+        def produce(args, **kw):
+            (Path(args[args.index("--outdir") + 1]) / "invoice.pdf").write_bytes(invalid)
+            return run_mock.return_value
+
+        run_mock.return_value.returncode = 0
+        run_mock.side_effect = produce
+        with pytest.raises(pdf_module.PDFConversionError):
+            pdf_module.docx_to_pdf(docx)
+    assert old.read_bytes() == b"previous"
 
 
 def test_raises_when_soffice_returncode_nonzero(pdf_module, tmp_path, monkeypatch):

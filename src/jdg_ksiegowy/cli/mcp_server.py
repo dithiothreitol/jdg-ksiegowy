@@ -92,7 +92,7 @@ class ToolDef:
             input_schema=self.model.model_json_schema(),
             annotations=types.ToolAnnotations(
                 read_only_hint=read_only,
-                destructive_hint=None if read_only else self.spec.confirmable,
+                destructive_hint=None if read_only else self.spec.destructive,
                 idempotent_hint=True if read_only else None,
             ),
         )

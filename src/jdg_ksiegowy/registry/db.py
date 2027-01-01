@@ -9,8 +9,9 @@ from __future__ import annotations
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
+from threading import RLock
 
-from sqlalchemy import Engine, ForeignKey, Index, String, Text, create_engine, event
+from sqlalchemy import Engine, ForeignKey, Index, String, Text, create_engine, event, text
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
@@ -151,6 +152,7 @@ class ExpenseRecord(Base):
     ale VAT naliczony idzie do JPK_V7M."""
 
     __tablename__ = "expenses"
+    __table_args__ = (Index("uq_expense_ksef", "ksef_env", "ksef_number", unique=True),)
 
     id: Mapped[str] = mapped_column(String, primary_key=True)
     seller_name: Mapped[str] = mapped_column(String)
@@ -170,13 +172,26 @@ class ExpenseRecord(Base):
     file_path: Mapped[str | None] = mapped_column(String)
     notes: Mapped[str | None] = mapped_column(String)
     ksef_number: Mapped[str | None] = mapped_column(String, index=True)
+    ksef_env: Mapped[str | None] = mapped_column(String)
     created_at: Mapped[datetime | None] = mapped_column(default=datetime.now)
+
+
+class BankMatchRecord(Base):
+    """Operacja bankowa rozliczona automatycznie w całości."""
+
+    __tablename__ = "bank_matches"
+
+    transaction_key: Mapped[str] = mapped_column(String, primary_key=True)
+    invoice_id: Mapped[str] = mapped_column(ForeignKey("invoices.id"), unique=True)
+    transaction_date: Mapped[date]
+    amount: Mapped[Decimal] = mapped_column(Money)
 
 
 class TaxPaymentRecord(Base):
     """Platnosc podatkowa (ryczalt, VAT, ZUS)."""
 
     __tablename__ = "tax_payments"
+    __table_args__ = (Index("uq_tax_payment_period", "type", "year", "month", unique=True),)
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     type: Mapped[str] = mapped_column(String)  # ryczalt|vat|zus_health|zus_social
@@ -193,13 +208,27 @@ class FilingRecord(Base):
     """Zlozona (lub przygotowana) deklaracja: JPK_V7M, JPK_EWP — dowod zlozenia."""
 
     __tablename__ = "filings"
-    __table_args__ = (Index("ix_filings_period", "form", "year", "month"),)
+    __table_args__ = (
+        Index("ix_filings_period", "form", "year", "month"),
+        Index(
+            "uq_ewp_request",
+            "env",
+            "year",
+            "request_id",
+            unique=True,
+            sqlite_where=text(
+                "request_id IS NOT NULL AND purpose = 0 AND "
+                "status IN ('submitting', 'uncertain', 'submitted', 'accepted')"
+            ),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     form: Mapped[str] = mapped_column(String)  # JPK_V7M | JPK_EWP
     year: Mapped[int]
     month: Mapped[int | None]
-    purpose: Mapped[int]  # 1 = zlozenie, 2 = korekta
+    purpose: Mapped[int]  # 0 = EWP na żądanie, 1 = złożenie, 2 = korekta
+    request_id: Mapped[str | None] = mapped_column(String(120))
     file_path: Mapped[str] = mapped_column(String)
     sha256: Mapped[str] = mapped_column(String)
     env: Mapped[str] = mapped_column(String)  # test | prod
@@ -234,6 +263,7 @@ MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 _engine: Engine | None = None
 _SessionFactory: sessionmaker[Session] | None = None
 _migrated: set[str] = set()
+_migration_lock = RLock()
 
 
 def get_engine() -> Engine:
@@ -265,12 +295,13 @@ def _configure_sqlite(engine: Engine) -> None:
 
 def init_db() -> Engine:
     """Doprowadz schemat bazy do najnowszej migracji (raz na proces i URL)."""
-    engine = get_engine()
-    key = str(engine.url)
-    if key not in _migrated:
-        upgrade(engine)
-        _migrated.add(key)
-    return engine
+    with _migration_lock:
+        engine = get_engine()
+        key = str(engine.url)
+        if key not in _migrated:
+            upgrade(engine)
+            _migrated.add(key)
+        return engine
 
 
 def upgrade(engine: Engine, revision: str = "head") -> None:
@@ -284,7 +315,8 @@ def upgrade(engine: Engine, revision: str = "head") -> None:
     cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
     cfg.attributes["data_dir"] = DATA_DIR
     sqlite = engine.dialect.name == "sqlite"
-    with engine.connect() as connection:
+    # Alembic korzysta z kontekstu modułowego współdzielonego przez wątki.
+    with _migration_lock, engine.connect() as connection:
         # Tryb wsadowy Alembica przebudowuje tabele (DROP + RENAME); z wlaczonymi kluczami
         # obcymi DROP rodzica kaskadowo kasuje dzieci (pozycje faktur). PRAGMA dziala tylko
         # poza transakcja, a polaczenie wraca do puli — wiec przywracamy ON na koniec.
@@ -293,6 +325,10 @@ def upgrade(engine: Engine, revision: str = "head") -> None:
             connection.commit()  # zamyka autobegin SQLAlchemy przed transakcja migracji
         try:
             with connection.begin():
+                # Domyślny sterownik sqlite3 nie zaczyna transakcji przy DDL.
+                # Obejmij blokadą również odczyt rewizji, przed pierwszym CREATE.
+                if sqlite:
+                    connection.exec_driver_sql("BEGIN IMMEDIATE")
                 cfg.attributes["connection"] = connection
                 command.upgrade(cfg, revision)
         finally:

@@ -258,7 +258,7 @@ def test_e2e_ksef_invoice_lands_in_correct_jpk_month(isolated_db):
         vat_amount=115.0,
         gross_amount=615.0,
     )
-    repo.save(metadata_to_expense(meta))
+    repo.save(metadata_to_expense(meta, env="test"))
 
     # receive_date (10.05) -> faktura w JPK za maj, nie za kwiecien
     assert len(repo.list(year=2026, month=5)) == 1

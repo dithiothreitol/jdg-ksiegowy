@@ -40,7 +40,9 @@ def inbox(
     vat_deduction_pct: Annotated[
         Decimal, typer.Option(parser=money, help="Odliczenie VAT %: 100 | 50 (auto) | 0.")
     ] = Decimal("100"),
-    save: Annotated[bool, typer.Option(help="Zapisz nowe faktury jako koszty.")] = False,
+    save: Annotated[
+        bool, typer.Option(help="Zapisz nowe zakupy jako koszty (tylko buyer).")
+    ] = False,
 ) -> app.InboxResult:
     """Faktury z KSeF (domyślnie zakupowe, bieżący miesiąc); bez --save tylko podgląd."""
     if role not in ("buyer", "seller"):
@@ -73,7 +75,9 @@ def _range(
 
 @command(ksef, "backfill", output=app.BackfillView, prefix="ksef")
 def backfill(
-    apply: Annotated[bool, typer.Option(help="Zapisz numery (domyślnie podgląd).")] = False,
+    apply: Annotated[
+        bool, typer.Option(help="Zapisz numery i odśwież powiązane DOCX (domyślnie podgląd).")
+    ] = False,
 ) -> app.BackfillView:
-    """Uzupełnij numery KSeF faktur wysłanych przed wersją 1.0."""
+    """Uzgodnij brakujące numery KSeF po weryfikacji XML, także po przerwaniu wysyłki."""
     return app.backfill(apply=apply)

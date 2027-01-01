@@ -90,6 +90,7 @@ def metadata_to_expense(
     meta: InvoiceMetadata,
     *,
     xml_path: str | None = None,
+    env: str | None = None,
     category: ExpenseCategory | None = None,
     vat_deduction_pct: Decimal = Decimal("100"),
 ) -> Expense:
@@ -111,6 +112,8 @@ def metadata_to_expense(
 
     # id wg konwencji add.py; fallback na ksef_number gdy sprzedawca bez NIP (zagraniczny).
     record_id = f"{seller_nip}-{meta.invoice_number}" if seller_nip else meta.ksef_number
+    if env:
+        record_id = f"ksef:{env}:{record_id}"
 
     return Expense(
         id=record_id,
@@ -129,4 +132,5 @@ def metadata_to_expense(
         file_path=xml_path,
         notes="; ".join(notes) or None,
         ksef_number=meta.ksef_number,
+        ksef_env=env,
     )

@@ -66,6 +66,13 @@ class ExternalServiceError(AppError):
     retryable = True
 
 
+class RecipientRefusalError(ExternalServiceError):
+    """Ponowienie całej listy może wysłać duplikaty."""
+
+    code = "SMTP_RECIPIENTS_REFUSED"
+    retryable = False
+
+
 class SubmissionUnknownError(ExternalServiceError):
     """Wywołanie mogło dojść do skutku. Ponowienie wymaga uzgodnienia stanu."""
 

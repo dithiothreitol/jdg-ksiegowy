@@ -66,10 +66,13 @@ def add(
 @command(expense, "scan", output=app.ScanResult, prefix="expense")
 def scan(
     file: Annotated[Path, typer.Argument(help="Faktura PDF/JPG/PNG.")],
-    save: Annotated[bool, typer.Option(help="Zapisz (domyślnie podgląd do akceptacji).")] = False,
+    save: Annotated[bool, typer.Option(help="Zapisz zatwierdzony podgląd.")] = False,
+    preview_id: Annotated[
+        str | None, typer.Option(help="Identyfikator podglądu do zapisu.")
+    ] = None,
 ) -> app.ScanResult:
     """Odczytaj fakturę zakupu przez OCR (lokalny model, fallback Claude)."""
-    return app.scan_expense(file, save=save)
+    return app.scan_expense(file, save=save, preview_id=preview_id)
 
 
 @command(expense, "list", output=app.ExpenseList, prefix="expense", read_only=True)

@@ -74,7 +74,7 @@ def pay(
     month: Annotated[int, typer.Option(min=1, max=12, help="Miesiąc okresu.")],
     paid_on: Annotated[date | None, typer.Option(parser=day, help="Data zapłaty.")] = None,
 ) -> app.PaymentView:
-    """Zapisz zapłatę podatku lub składki (gasi przypomnienie, wchodzi do odliczeń)."""
+    """Zapisz łączną wpłatę za rodzaj i okres. Kolejny zapis zastępuje poprzednią sumę."""
     if kind not in ("ryczalt", "vat", "zus_health", "zus_social"):
         raise typer.BadParameter("dozwolone: ryczalt, vat, zus_health, zus_social")
     return app.record_payment(kind, year, month, amount, paid_on)  # type: ignore[arg-type]

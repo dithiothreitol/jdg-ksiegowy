@@ -206,7 +206,7 @@ def test_migration_is_idempotent(tmp_path):
     db.upgrade(engine)
     db.upgrade(engine)  # drugie wywolanie nic nie robi
     with engine.connect() as c:
-        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0006"
+        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0008"
 
 
 def test_external_id_is_unique_and_payment_method_defaults_to_transfer(isolated_db):

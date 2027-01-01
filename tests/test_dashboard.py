@@ -1,11 +1,13 @@
 """Testy Dashboard: snapshot, terminy, poziomy przypomnien."""
 
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
 import pytest
 
 from jdg_ksiegowy.status.dashboard import Dashboard, ReminderLevel
+from jdg_ksiegowy.tax import zus
 
 
 @pytest.fixture(autouse=True)
@@ -19,6 +21,37 @@ def test_level_for_computes_correctly():
     assert Dashboard._level_for(1) is ReminderLevel.URGENT
     assert Dashboard._level_for(5) is ReminderLevel.WARN
     assert Dashboard._level_for(30) is ReminderLevel.INFO
+
+
+@pytest.mark.parametrize("today", [date(2026, 12, 1), date(2027, 1, 1)])
+def test_new_year_warning_preserves_previous_month_estimate(today, monkeypatch):
+    monkeypatch.delitem(zus.PARAMS, 2027, raising=False)
+    snap = Dashboard(today=today).snapshot()
+    assert snap.estimated_zus is not None
+    assert any("2027" in n and "zdrowotna" in n and "społeczne" in n for n in snap.notes)
+
+
+def test_missing_current_year_does_not_estimate_zero(monkeypatch):
+    monkeypatch.delitem(zus.PARAMS, 2027, raising=False)
+    snap = Dashboard(today=date(2027, 2, 1)).snapshot()
+    assert snap.estimated_zus is None
+    assert sum("2027" in n for n in snap.notes) == 1
+
+
+def test_partial_zus_tables_are_checked_independently(monkeypatch):
+    base = zus.params_for(2026)
+    mode = zus.ZUSSocialMode.FULL
+    for tiers in ((), base.health_tiers[:2], base.health_tiers[::-1]):
+        monkeypatch.setitem(zus.PARAMS, 2026, replace(base, health_tiers=tiers))
+        assert zus.missing_components(2026) == ["składka zdrowotna"]
+        assert zus.get_social_contribution(mode, year=2026) == Decimal("1788.29")
+        with pytest.raises(zus.MissingTaxParamsError, match="zdrowotnej"):
+            zus.get_monthly_zus(Decimal(1), year=2026)
+    monkeypatch.setitem(zus.PARAMS, 2026, replace(base, social={}))
+    assert zus.missing_components(2026) == ["składki społeczne"]
+    assert zus.get_monthly_zus(Decimal(1), year=2026) == Decimal("498.35")
+    with pytest.raises(zus.MissingTaxParamsError, match="społecznych"):
+        zus.get_social_contribution(mode, year=2026)
 
 
 def test_snapshot_with_empty_db():
